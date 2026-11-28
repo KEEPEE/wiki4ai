@@ -297,18 +297,25 @@ class ReservationAtomicityIntegrationTest {
 
     /** An authentication in the exact shape the JWT filter builds for a w4a_ token. */
     private SecurityContext contextFor(String username, Long actorId) {
+        return contextFor(username, actorId, List.of("read", "write"));
+    }
+
+    private SecurityContext contextFor(String username, Long actorId, List<String> scopes) {
         UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                 username, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
         authentication.setDetails(new ApiTokenAuthenticationDetails(1L, userIdOf(username), actorId,
-                List.of("read", "write")));
+                scopes));
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(authentication);
         return context;
     }
 
     private void authenticateAsAdmin() {
+        // WIKI4AI-141: creating resources through this caller no longer rides the
+        // account's ADMIN role — the caller carries the family's own rung instead.
         SecurityContextHolder.setContext(contextFor(ADMIN,
-                actorRepository.findByHandle("res156-admin-agent").orElseThrow().getId()));
+                actorRepository.findByHandle("res156-admin-agent").orElseThrow().getId(),
+                List.of("read", "write", "admin:resources")));
     }
 
     private void createResource(String key, int capacity) throws Exception {

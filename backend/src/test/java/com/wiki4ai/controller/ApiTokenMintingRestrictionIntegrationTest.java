@@ -2,6 +2,7 @@ package com.wiki4ai.controller;
 
 import com.wiki4ai.config.JwtUtil;
 import com.wiki4ai.dto.TokenCreateRequestDTO;
+import com.wiki4ai.model.ApiToken;
 import com.wiki4ai.model.Role;
 import com.wiki4ai.model.User;
 import com.wiki4ai.repository.ApiTokenRepository;
@@ -29,6 +30,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -302,5 +304,115 @@ class ApiTokenMintingRestrictionIntegrationTest {
         mockMvc.perform(post("/api/v1/tokens/" + targetId + "/rotate")
                         .header("Authorization", "Bearer " + jwtUtil.generateToken(ALICE)))
                 .andExpect(status().isCreated());
+    }
+
+    // ── WIKI4AI-253: the transition gate, end to end ─────────────────────────
+
+    /**
+     * Mint exactly what {@code AuthService.generateNamedApiToken} minted before
+     * WIKI4AI-197: a JWT with {@code sub}, {@code iat} and {@code type=ACCESS} and no
+     * {@code exp}, stored in clear text in {@code token_value}.
+     */
+    private ApiToken saveLegacyNamedRow(String name) {
+        User owner = userRepository.findByUsername(ALICE).orElseThrow();
+        return apiTokenRepository.save(ApiToken.builder()
+                .user(owner)
+                .name(name)
+                .tokenValue(jwtUtil.generateInfiniteToken(ALICE))
+                .expiresAt(null)
+                .build());
+    }
+
+    @Test
+    @DisplayName("registrovaný JWT bez exp: 200 — the row is what lets it through")
+    void registeredTokenWithoutExpiryAuthenticates() throws Exception {
+        ApiToken row = saveLegacyNamedRow("Agent");
+
+        mockMvc.perform(get("/api/v1/tokens")
+                        .header("Authorization", "Bearer " + row.getTokenValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.id == " + row.getId() + ")].name").value("Agent"));
+    }
+
+    @Test
+    @DisplayName("revokovaný JWT bez exp: 401 — revocation is the whole justification")
+    void revokedTokenWithoutExpiryIsRefused() throws Exception {
+        ApiToken row = saveLegacyNamedRow("Agent");
+
+        // Accepted once, so the registration is in the cache — the revoke must evict it.
+        mockMvc.perform(get("/api/v1/tokens")
+                        .header("Authorization", "Bearer " + row.getTokenValue()))
+                .andExpect(status().isOk());
+
+        apiTokenService.revokeToken(row.getId(), ALICE);
+
+        mockMvc.perform(get("/api/v1/tokens")
+                        .header("Authorization", "Bearer " + row.getTokenValue()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @DisplayName("neregistrovaný JWT bez exp: 401 — no row, no door")
+    void unregisteredTokenWithoutExpiryIsRefused() throws Exception {
+        String neverStored = jwtUtil.generateInfiniteToken(ALICE);
+
+        mockMvc.perform(get("/api/v1/tokens")
+                        .header("Authorization", "Bearer " + neverStored))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @DisplayName("Control: a token that carries exp behaves exactly as before")
+    void tokenWithExpiryIsUnaffected() throws Exception {
+        mockMvc.perform(get("/api/v1/tokens")
+                        .header("Authorization", "Bearer " + jwtUtil.generateToken(ALICE)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("The exchange turns a legacy named token into a working w4a_ token")
+    void exchangeHandsOverAWorkingHashedToken() throws Exception {
+        ApiToken row = saveLegacyNamedRow("Agent");
+
+        MvcResult result = mockMvc.perform(post("/api/v1/tokens/exchange")
+                        .header("Authorization", "Bearer " + row.getTokenValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").exists())
+                .andExpect(jsonPath("$.metadata.name").value("Agent"))
+                .andReturn();
+
+        JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+        String replacement = body.get("token").asText();
+        assertTrue(replacement.startsWith(ApiToken.HASHED_TOKEN_PREFIX),
+                "the replacement is a hashed token");
+
+        // The replacement authenticates... (WIKI4AI-153: the probe is whoami, not
+        // GET /api/v1/tokens — an unbound read+write w4a_ token is now refused the
+        // account's token inventory, 403, by the inventory rule; whoami is the neutral
+        // authenticated GET that proves the credential works.)
+        mockMvc.perform(get("/api/v1/actors/whoami")
+                        .header("Authorization", "Bearer " + replacement))
+                .andExpect(status().isOk());
+
+        // ...and the old row survives until its owner revokes it, at which point it dies.
+        mockMvc.perform(get("/api/v1/tokens")
+                        .header("Authorization", "Bearer " + row.getTokenValue()))
+                .andExpect(status().isOk());
+
+        apiTokenService.revokeToken(row.getId(), ALICE);
+
+        mockMvc.perform(get("/api/v1/tokens")
+                        .header("Authorization", "Bearer " + row.getTokenValue()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @DisplayName("A w4a_ caller may not use the exchange: a token may not mint tokens")
+    void apiTokenCallerCannotExchange() throws Exception {
+        String apiToken = issueApiToken("exchange caller", List.of("read", "write"));
+
+        mockMvc.perform(post("/api/v1/tokens/exchange")
+                        .header("Authorization", "Bearer " + apiToken))
+                .andExpect(status().isForbidden());
     }
 }

@@ -1,0 +1,21 @@
+-- WIKI4AI-238 zvysek: politika automatickeho rozhodnutia o zadostech o povoleni.
+--
+-- Karta v akceptaci vyzaduje: politika "povoleni sandboxu vzdy povolit" vyresi
+-- ziadost bez cloveka a zapise to (auto-resolved s duvodem). M1 (!88, !129)
+-- pokryl read model a eskalaci director -> owner; auto-politiku v !129 vedomne
+-- ponechal mimo rozsah. Tato migracia ju doplna.
+--
+-- Rebrík migrácií (D-104/D-105), tak ako reálne dosadol: V47 = 251 E
+-- resource_action_results (M2, v maine merge 07b7567), V48 = 238 eskalace
+-- (M1, rezervace WI 6 #1117 puvodne na V47, po varovani #1124 prečíslované na
+-- V48 podle D-105, sloučeno jako !129), V49 = tato (M3, rezervace WI 6 #1125
+-- PRED prvnim commitem).
+--
+-- Aditivny nullable stlpec — ziaden existujici stlpec se nemeni, zadny backfill.
+-- NULL vyznamovo znamena "projekt nema automatickou politiku" a chova se presne
+-- jako doposud (D-85): o approval_request rozhoduje jen clovek dveremi
+-- POST /work-items/{id}/approvals/{requestId}/decision (WIKI4AI-240).
+-- Testovaci profil stavi schemu z entit, zrkadlo je na
+-- ProjectEscalationPolicy#autoApprovalPolicy.
+
+ALTER TABLE project_escalation_policy ADD COLUMN auto_approval_policy VARCHAR(255);

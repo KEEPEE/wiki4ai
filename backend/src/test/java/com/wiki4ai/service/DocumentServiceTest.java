@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -89,6 +90,24 @@ class DocumentServiceTest {
      */
     @Mock
     private EmbeddingQueueService embeddingQueueService;
+
+    /**
+     * WIKI4AI-234: DocumentService gained this collaborator when the secret guard
+     * moved in front of every guarded write. Mocked and never stubbed, so
+     * {@code guard(...)} does nothing — existing tests keep their exact behaviour
+     * (they carry no secret). The guard itself is tested in {@code SecretGuardServiceTest}.
+     */
+    @Mock
+    private SecretGuardService secretGuardService;
+
+    /**
+     * WIKI4AI-141: DocumentService now asks {@link EffectiveAdmin} whether the
+     * credential may carry the ADMIN role. The real helper (not a mock) with no
+     * SecurityContext reads every unit caller as a human session, so the ADMIN-role
+     * branches keep exactly the semantics these fixtures were written against.
+     */
+    @Spy
+    private EffectiveAdmin effectiveAdmin = new EffectiveAdmin(mock(UserRepository.class));
 
     @InjectMocks
     private DocumentService documentService;

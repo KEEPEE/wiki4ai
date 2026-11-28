@@ -168,7 +168,7 @@ beforeEach(() => {
     if (url.startsWith('/api/v1/projects/')) return PROJECT_ACTORS;
     if (url.startsWith('/api/v1/tokens')) return tokens;
     if (url.startsWith('/api/v1/actors/whoami')) {
-      return { userId: 1, username: 'keepee', actorId: null, handle: null, kind: null, scopes: [] };
+      return { userId: 1, username: 'deploy', actorId: null, handle: null, kind: null, scopes: [] };
     }
     if (url.startsWith('/api/v1/actors')) return ACTORS;
     return [];

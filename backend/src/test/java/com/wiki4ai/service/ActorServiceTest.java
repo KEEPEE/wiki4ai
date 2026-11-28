@@ -1,26 +1,34 @@
 package com.wiki4ai.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wiki4ai.dto.ActorCreateDTO;
 import com.wiki4ai.dto.ActorDTO;
 import com.wiki4ai.dto.ActorHeartbeatDTO;
 import com.wiki4ai.dto.ActorUpdateDTO;
 import com.wiki4ai.exception.BadRequestException;
 import com.wiki4ai.model.Actor;
+import com.wiki4ai.model.Project;
+import com.wiki4ai.model.ProjectActor;
 import com.wiki4ai.model.Role;
 import com.wiki4ai.model.User;
 import com.wiki4ai.repository.ActorRepository;
+import com.wiki4ai.repository.ProjectActorRepository;
+import com.wiki4ai.repository.ProjectRepository;
 import com.wiki4ai.repository.UserRepository;
 import jakarta.persistence.EntityNotFoundException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -50,6 +58,17 @@ class ActorServiceTest {
 
     @Autowired
     private UserRepository userRepository;
+
+    /** The context's own mapper: the shape an HTTP caller actually sees, not a bare one. */
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    /** WIKI4AI-224: the projectId filter reads membership from these two tables. */
+    @Autowired
+    private ProjectActorRepository projectActorRepository;
+
+    @Autowired
+    private ProjectRepository projectRepository;
 
     private Long adminId;
     private Long aliceId;
@@ -159,7 +178,7 @@ class ActorServiceTest {
             actorService.createActor(createDto("zeta-agent", null, null), ALICE);
             actorService.createActor(createDto("alpha-agent", null, null), BOB);
 
-            List<ActorDTO> all = actorService.listActors(null, ALICE);
+            List<ActorDTO> all = actorService.listActors(null, null, ALICE);
 
             assertThat(all).extracting(ActorDTO::getHandle)
                     .containsExactly("alpha-agent", "zeta-agent");
@@ -171,7 +190,7 @@ class ActorServiceTest {
             actorService.createActor(createDto("active-one", null, "active"), ALICE);
             actorService.createActor(createDto("paused-one", null, "paused"), ALICE);
 
-            List<ActorDTO> paused = actorService.listActors("PAUSED", BOB);
+            List<ActorDTO> paused = actorService.listActors("PAUSED", null, BOB);
 
             assertThat(paused).extracting(ActorDTO::getHandle).containsExactly("paused-one");
         }
@@ -232,7 +251,7 @@ class ActorServiceTest {
             actorService.deleteActor(created.getId(), ALICE);
 
             assertThat(actorRepository.findById(created.getId())).isEmpty();
-            assertThat(actorService.listActors(null, ALICE)).isEmpty();
+            assertThat(actorService.listActors(null, null, ALICE)).isEmpty();
         }
 
         @Test
@@ -312,7 +331,10 @@ class ActorServiceTest {
         void shouldRejectBlankHandle() {
             assertThatThrownBy(() -> actorService.createActor(createDto("   ", null, null), ALICE))
                     .isInstanceOf(BadRequestException.class)
-                    .hasMessageContaining("handle");
+                    .hasMessageContaining("handle")
+                    // WIKI4AI-248, additive: the request key travels with the sentence.
+                    .isInstanceOfSatisfying(BadRequestException.class,
+                            e -> assertThat(e.getFieldErrors()).containsOnlyKeys("handle"));
         }
 
         @Test
@@ -320,7 +342,10 @@ class ActorServiceTest {
         void shouldRejectIllegalHandle() {
             assertThatThrownBy(() -> actorService.createActor(createDto("agent coder!", null, null), ALICE))
                     .isInstanceOf(BadRequestException.class)
-                    .hasMessageContaining("letters, digits, dot, dash and underscore");
+                    .hasMessageContaining("letters, digits, dot, dash and underscore")
+                    // WIKI4AI-248, additive.
+                    .isInstanceOfSatisfying(BadRequestException.class,
+                            e -> assertThat(e.getFieldErrors()).containsOnlyKeys("handle"));
         }
 
         @Test
@@ -328,7 +353,10 @@ class ActorServiceTest {
         void shouldRejectUnknownKind() {
             assertThatThrownBy(() -> actorService.createActor(createDto("agent-x", "robot", null), ALICE))
                     .isInstanceOf(BadRequestException.class)
-                    .hasMessageContaining("Invalid kind");
+                    .hasMessageContaining("Invalid kind")
+                    // WIKI4AI-248, additive.
+                    .isInstanceOfSatisfying(BadRequestException.class,
+                            e -> assertThat(e.getFieldErrors()).containsOnlyKeys("kind"));
         }
 
         @Test
@@ -349,7 +377,7 @@ class ActorServiceTest {
         @Test
         @DisplayName("Unknown status filter in the list query is rejected")
         void shouldRejectUnknownStatusFilter() {
-            assertThatThrownBy(() -> actorService.listActors("bogus", ALICE))
+            assertThatThrownBy(() -> actorService.listActors("bogus", null, ALICE))
                     .isInstanceOf(BadRequestException.class)
                     .hasMessageContaining("Invalid status");
         }
@@ -620,6 +648,317 @@ class ActorServiceTest {
 
             assertThatThrownBy(() -> actorService.heartbeat(created.getId(), null, "anonymous"))
                     .isInstanceOf(AccessDeniedException.class);
+        }
+
+        // ── WIKI4AI-224: the presence word ────────────────────────────────────
+
+        @Test
+        @DisplayName("'running' is accepted as an alias and STORED as 'working'")
+        void heartbeatStoresRunningAsWorking() {
+            ActorDTO created = actorService.createActor(createDto("hb-alias", null, null), ALICE);
+
+            actorService.heartbeat(created.getId(),
+                    ActorHeartbeatDTO.builder().status("RUNNING").build(), ALICE);
+
+            // Canonical in the column and on the wire: a harness that says 'running'
+            // and one that says 'working' store and read back the same word.
+            assertThat(actorRepository.findById(created.getId()).orElseThrow()
+                    .getPresenceStatus()).isEqualTo(Actor.PRESENCE_WORKING);
+            assertThat(actorService.getActor(created.getId(), ALICE).getPresenceStatus())
+                    .isEqualTo(Actor.PRESENCE_WORKING);
+        }
+
+        @Test
+        @DisplayName("'state' carries presence; 'status' wins when both are sent")
+        void heartbeatStateCarriesPresenceAndStatusWins() {
+            ActorDTO byState = actorService.createActor(createDto("hb-state", null, null), ALICE);
+            actorService.heartbeat(byState.getId(),
+                    ActorHeartbeatDTO.builder().state("busy").build(), ALICE);
+            assertThat(actorRepository.findById(byState.getId()).orElseThrow()
+                    .getPresenceStatus()).isEqualTo(Actor.PRESENCE_BUSY);
+
+            ActorDTO both = actorService.createActor(createDto("hb-both", null, null), ALICE);
+            actorService.heartbeat(both.getId(), ActorHeartbeatDTO.builder()
+                    .status("idle").state("busy").build(), ALICE);
+            assertThat(actorRepository.findById(both.getId()).orElseThrow()
+                    .getPresenceStatus()).isEqualTo(Actor.PRESENCE_IDLE);
+        }
+
+        @Test
+        @DisplayName("'error' and 'offline' stay rejected: V17's CHECK does not admit them")
+        void heartbeatRejectsWordsTheSchemaCannotStore() {
+            ActorDTO created = actorService.createActor(createDto("hb-error", null, null), ALICE);
+
+            assertThatThrownBy(() -> actorService.heartbeat(created.getId(),
+                    ActorHeartbeatDTO.builder().status("error").build(), ALICE))
+                    .isInstanceOf(BadRequestException.class)
+                    .hasMessageContaining("Invalid presence status");
+            assertThatThrownBy(() -> actorService.heartbeat(created.getId(),
+                    ActorHeartbeatDTO.builder().state("offline").build(), ALICE))
+                    .isInstanceOf(BadRequestException.class)
+                    .hasMessageContaining("Invalid presence status");
+        }
+
+        @Test
+        @DisplayName("sessionRef and contextUsedPct are accepted; presence still lands")
+        void heartbeatAcceptsHarnessFieldsItCannotStore() {
+            ActorDTO created = actorService.createActor(createDto("hb-harness", null, null), ALICE);
+
+            actorService.heartbeat(created.getId(), ActorHeartbeatDTO.builder()
+                    .state("running").sessionRef("dsh-session-42").contextUsedPct(37).build(), ALICE);
+
+            Actor stored = actorRepository.findById(created.getId()).orElseThrow();
+            assertThat(stored.getLastSeenAt()).isNotNull();
+            assertThat(stored.getPresenceStatus()).isEqualTo(Actor.PRESENCE_WORKING);
+        }
+    }
+
+    // ── Presence staleness (WIKI4AI-224) ──────────────────────────────────────
+
+    @Nested
+    @DisplayName("Presence derived from the age of last_seen_at")
+    class PresenceStalenessTests {
+
+        @Test
+        @DisplayName("A fresh heartbeat reads back as the reported presence")
+        void freshHeartbeatReadsAsReported() {
+            ActorDTO created = actorService.createActor(createDto("st-fresh", null, null), ALICE);
+            actorService.heartbeat(created.getId(),
+                    ActorHeartbeatDTO.builder().status("working").build(), ALICE);
+
+            ActorDTO read = actorService.getActor(created.getId(), ALICE);
+
+            assertThat(read.getPresenceStatus()).isEqualTo("working");
+            assertThat(read.getPresenceEffective()).isEqualTo("working");
+            assertThat(read.getPresenceStaleMinutes())
+                    .isEqualTo(ActorService.DEFAULT_PRESENCE_STALE_MINUTES);
+            assertThat(read.getLastHeartbeatAt()).isEqualTo(read.getLastSeenAt());
+        }
+
+        @Test
+        @DisplayName("An old heartbeat reads as offline and the report is left alone")
+        void staleHeartbeatReadsAsOffline() {
+            ActorDTO created = actorService.createActor(createDto("st-stale", null, null), ALICE);
+            actorService.heartbeat(created.getId(),
+                    ActorHeartbeatDTO.builder().status("working").build(), ALICE);
+            LocalDateTime old = LocalDateTime.now()
+                    .minusMinutes(ActorService.DEFAULT_PRESENCE_STALE_MINUTES + 5L);
+            actorService.updateActor(created.getId(),
+                    ActorUpdateDTO.builder().lastSeenAt(old).build(), ALICE);
+
+            ActorDTO read = actorService.getActor(created.getId(), ALICE);
+
+            assertThat(read.getPresenceEffective()).isEqualTo(Actor.PRESENCE_OFFLINE);
+            // The raw report survives the derivation — that is the whole point of
+            // deriving instead of writing.
+            assertThat(read.getPresenceStatus()).isEqualTo("working");
+            // And nothing was written back to the column.
+            assertThat(actorRepository.findById(created.getId()).orElseThrow()
+                    .getPresenceStatus()).isEqualTo(Actor.PRESENCE_WORKING);
+        }
+
+        @Test
+        @DisplayName("An actor that never heartbeated is offline, not idle")
+        void neverSeenActorIsOffline() {
+            ActorDTO created = actorService.createActor(createDto("st-never", null, null), ALICE);
+
+            ActorDTO read = actorService.getActor(created.getId(), ALICE);
+
+            assertThat(read.getPresenceStatus()).isEqualTo(Actor.PRESENCE_IDLE);
+            assertThat(read.getPresenceEffective()).isEqualTo(Actor.PRESENCE_OFFLINE);
+            assertThat(read.getLastHeartbeatAt()).isNull();
+        }
+
+        @Test
+        @DisplayName("The list derives presence for every row it returns")
+        void listDerivesPresencePerRow() {
+            ActorDTO fresh = actorService.createActor(createDto("st-list-fresh", null, null), ALICE);
+            ActorDTO old = actorService.createActor(createDto("st-list-old", null, null), ALICE);
+            actorService.heartbeat(fresh.getId(),
+                    ActorHeartbeatDTO.builder().status("busy").build(), ALICE);
+            actorService.heartbeat(old.getId(),
+                    ActorHeartbeatDTO.builder().status("busy").build(), ALICE);
+            actorService.updateActor(old.getId(), ActorUpdateDTO.builder()
+                    .lastSeenAt(LocalDateTime.now()
+                            .minusMinutes(ActorService.DEFAULT_PRESENCE_STALE_MINUTES + 1L))
+                    .build(), ALICE);
+
+            List<ActorDTO> listed = actorService.listActors(null, null, ALICE);
+
+            assertThat(listed).filteredOn(a -> a.getHandle().startsWith("st-list"))
+                    .extracting(ActorDTO::getPresenceEffective)
+                    // ordered by handle: st-list-fresh, st-list-old
+                    .containsExactly("busy", "offline");
+        }
+    }
+
+    // ── projectId filter of GET /api/v1/actors (WIKI4AI-224) ──────────────────
+
+    @Nested
+    @DisplayName("projectId filter of the actor list")
+    class ProjectFilterTests {
+
+        private final List<Project> createdProjects = new ArrayList<>();
+
+        @AfterEach
+        void removeCreatedProjects() {
+            // Targeted cleanup: the shared H2 outlives this class, and a blanket
+            // projectRepository.deleteAll() here would try to delete projects whose
+            // project_permissions rows another class left behind.
+            for (Project project : createdProjects) {
+                projectActorRepository.findByProjectId(project.getId())
+                        .forEach(projectActorRepository::delete);
+                projectRepository.deleteById(project.getId());
+            }
+            createdProjects.clear();
+        }
+
+        private User user(String username) {
+            return userRepository.findByUsername(username).orElseThrow();
+        }
+
+        private Project project(String visibility, User owner) {
+            Project project = new Project();
+            project.setName("A224 " + System.nanoTime());
+            project.setVisibility(visibility);
+            project.setOwner(owner);
+            createdProjects.add(project);
+            return projectRepository.save(project);
+        }
+
+        private void assign(Long projectId, Long actorId) {
+            projectActorRepository.save(ProjectActor.builder()
+                    .projectId(projectId)
+                    .actorId(actorId)
+                    .role(ProjectActor.ROLE_WORKER)
+                    .build());
+        }
+
+        @Test
+        @DisplayName("Only actors assigned to the project are listed")
+        void listsOnlyProjectMembers() {
+            Project project = project(Project.VISIBILITY_PUBLIC, user(ALICE));
+            ActorDTO member = actorService.createActor(createDto("pf-member", null, null), ALICE);
+            actorService.createActor(createDto("pf-outsider", null, null), ALICE);
+            assign(project.getId(), member.getId());
+
+            assertThat(actorService.listActors(null, project.getId(), BOB))
+                    .extracting(ActorDTO::getHandle).containsExactly("pf-member");
+        }
+
+        @Test
+        @DisplayName("Composes with the status filter, ordering by handle kept")
+        void composesWithStatusFilter() {
+            Project project = project(Project.VISIBILITY_PUBLIC, user(ALICE));
+            ActorDTO active = actorService.createActor(createDto("pf-b-active", null, "active"), ALICE);
+            ActorDTO paused = actorService.createActor(createDto("pf-a-paused", null, "paused"), ALICE);
+            assign(project.getId(), active.getId());
+            assign(project.getId(), paused.getId());
+
+            assertThat(actorService.listActors("paused", project.getId(), ALICE))
+                    .extracting(ActorDTO::getHandle).containsExactly("pf-a-paused");
+        }
+
+        @Test
+        @DisplayName("An unknown project is 404, not a silently empty list")
+        void unknownProjectIsNotFound() {
+            assertThatThrownBy(() -> actorService.listActors(null, 999_999L, ALICE))
+                    .isInstanceOf(EntityNotFoundException.class);
+        }
+
+        @Test
+        @DisplayName("Someone else's private project is 404 — its roster is not leaked")
+        void privateProjectOfSomeoneElseIsNotFound() {
+            Project secret = project(Project.VISIBILITY_PRIVATE, user(ALICE));
+            ActorDTO member = actorService.createActor(createDto("pf-secret", null, null), ALICE);
+            assign(secret.getId(), member.getId());
+
+            assertThatThrownBy(() -> actorService.listActors(null, secret.getId(), BOB))
+                    .isInstanceOf(EntityNotFoundException.class);
+            // Its owner sees it, with the same membership answer.
+            assertThat(actorService.listActors(null, secret.getId(), ALICE))
+                    .extracting(ActorDTO::getHandle).containsExactly("pf-secret");
+        }
+    }
+
+    // ── Runtime profile (WIKI4AI-224) ─────────────────────────────────────────
+
+    @Nested
+    @DisplayName("Runtime profile")
+    class RuntimeProfileTests {
+
+        @Test
+        @DisplayName("create returns the profile it was given, and stores it")
+        void createReturnsTheProfile() {
+            ActorDTO created = actorService.createActor(ActorCreateDTO.builder()
+                    .handle("profile-agent").kind(Actor.KIND_AGENT)
+                    .harnessType("some-harness").endpoint("https://agent.internal/run/1")
+                    .model("a-model-id").contextWindow(200_000).capacity(3).sessionRef("session-42")
+                    .build(), ALICE);
+
+            assertThat(created.getHarnessType()).isEqualTo("some-harness");
+            assertThat(created.getEndpoint()).isEqualTo("https://agent.internal/run/1");
+            assertThat(created.getModel()).isEqualTo("a-model-id");
+            assertThat(created.getContextWindow()).isEqualTo(200_000);
+            assertThat(created.getCapacity()).isEqualTo(3);
+            assertThat(created.getSessionRef()).isEqualTo("session-42");
+            assertThat(actorRepository.findByHandle("profile-agent").orElseThrow().getCapacity())
+                    .as("stored, not only echoed back").isEqualTo(3);
+        }
+
+        @Test
+        @DisplayName("PUT changes the profile field by field, like every other field of the DTO")
+        void putUpdatesTheProfilePartially() {
+            ActorDTO created = actorService.createActor(ActorCreateDTO.builder()
+                    .handle("profile-put").capacity(2).sessionRef("session-1").build(), ALICE);
+
+            ActorDTO updated = actorService.updateActor(created.getId(),
+                    ActorUpdateDTO.builder().sessionRef("session-2").build(), ALICE);
+
+            assertThat(updated.getSessionRef()).isEqualTo("session-2");
+            assertThat(updated.getCapacity())
+                    .as("a field the PUT does not name keeps its value").isEqualTo(2);
+            assertThat(updated.getHarnessType()).isNull();
+        }
+
+        @Test
+        @DisplayName("an actor that never states a capacity means 1 — the V39 column default")
+        void actorWithoutProfileDefaultsToCapacityOne() {
+            ActorDTO created = actorService.createActor(createDto("no-profile", null, null), ALICE);
+
+            assertThat(created.getCapacity()).isEqualTo(1);
+            assertThat(created.getHarnessType()).isNull();
+            assertThat(created.getContextWindow()).isNull();
+        }
+
+        @Test
+        @DisplayName("capacity < 1 odmietne schéma — zrkadlo CHECK z V39 na entite skutočne je")
+        void capacityBelowOneIsRejectedByTheSchema() {
+            assertThatThrownBy(() -> actorRepository.saveAndFlush(Actor.builder()
+                    .handle("zero-capacity").kind(Actor.KIND_AGENT)
+                    .status(Actor.STATUS_ACTIVE).capacity(0).build()))
+                    .as("V39 declares chk_actors_capacity and Actor mirrors it as @Check; "
+                            + "without that mirror the H2 schema has no invariant to test")
+                    .isInstanceOf(DataIntegrityViolationException.class);
+        }
+
+        @Test
+        @DisplayName("old caller, old body: every field it read before is still there, plus the new ones")
+        void responseShapeIsAdditive() throws Exception {
+            ActorDTO created = actorService.createActor(createDto("shape-agent", null, null), ALICE);
+
+            List<String> fields = new ArrayList<>();
+            objectMapper.readTree(objectMapper.writeValueAsString(created)).fieldNames()
+                    .forEachRemaining(fields::add);
+
+            // D-85/3: a field that disappears breaks an agent wired to this API today.
+            assertThat(fields)
+                    .contains("id", "handle", "displayName", "kind", "ownerUserId", "systemLabel",
+                            "capabilities", "webhookUrl", "lastSeenAt", "status", "presenceStatus",
+                            "presenceNote", "createdAt", "updatedAt",
+                            "lastSeenAtUtc", "createdAtUtc", "updatedAtUtc")
+                    .contains("harnessType", "endpoint", "model", "contextWindow", "capacity",
+                            "sessionRef");
         }
     }
 }

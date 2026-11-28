@@ -1,6 +1,7 @@
 package com.wiki4ai.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wiki4ai.dto.WorkItemEventDTO;
 import com.wiki4ai.model.WorkItemEvent;
@@ -16,8 +17,10 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
@@ -37,6 +40,10 @@ import java.util.stream.Collectors;
  *   <tr><td>{@code lease_expired}</td><td>the lease reaper releasing a lease whose TTL passed</td><td>{@code claimed} or {@code running}</td><td>{@code ready}</td><td>the actor that held the lease</td></tr>
  *   <tr><td>{@code stale_claim_cleared}</td><td>the heal sweep removing a claim triple from a claim-free state</td><td>current state</td><td>current state</td><td>the actor whose claim was cleared</td></tr>
  *   <tr><td>{@code deleted}</td><td>DELETE /work-items/{id}</td><td>state at deletion</td><td>null</td><td>acting actor</td></tr>
+ *   <tr><td>{@code ci_finished}, {@code review_requested}, {@code ready_to_merge}, {@code overlap}</td><td>the change mirror and the touch-overlap check (WIKI4AI-230, WIKI4AI-220)</td><td>null</td><td>null</td><td>the actor the fact is addressed to</td></tr>
+ *   <tr><td>{@code fields_changed}</td><td>an edit that changed the value of a plain field (WIKI4AI-237 §3)</td><td>null</td><td>null</td><td>acting actor</td></tr>
+ *   <tr><td>{@code cancel_requested}</td><td>a retirement attempted on an item that was held, and refused (WIKI4AI-237 §4)</td><td>null</td><td>null</td><td>the actor holding the item</td></tr>
+ *   <tr><td>{@code dependency_removed}</td><td>DELETE /work-items/{id}/dependencies/{dependsOnId} (WIKI4AI-268)</td><td>null</td><td>null</td><td>acting actor</td></tr>
  * </table>
  *
  * <h2>Automatic events and their actor</h2>
@@ -58,10 +65,21 @@ import java.util.stream.Collectors;
  * <h2>What is deliberately not recorded</h2>
  * A rejected request records nothing, because recording happens after the operation
  * succeeded and a rejected operation never gets that far; the transaction that threw
- * is rolled back, so even a write made before the failure disappears with it. An
- * update that changes only the title, the body or the labels records nothing either:
- * this table is the timeline of an item's <i>state</i>, and a rename is not a state
- * change.
+ * is rolled back, so even a write made before the failure disappears with it. The one
+ * exception is {@code cancel_requested}, and it is an exception by construction: it is
+ * written in a transaction of its own ({@code WorkItemCancelNoticeService},
+ * {@code REQUIRES_NEW}) precisely so that the 409 which refuses the retirement cannot
+ * take the warning with it.
+ *
+ * <p>An update that sends a field its item already holds records nothing either. This
+ * table answers what became different, not what was transmitted — and a trail padded
+ * with no-op rows makes the rows that matter harder to find. WIKI4AI-145 phrased the
+ * same rule as "an update that changes only the title, the body or the labels records
+ * nothing", and WIKI4AI-237 §3 narrowed it: a human editing the stack has to be
+ * traceable ("kto, kedy, čo, prečo") even when no state moved, so an edit that changes
+ * a value is recorded as {@code fields_changed}. What survives of 145 is the
+ * distinction it was drawing — a state change carries a status pair, an edit carries
+ * field names and no status pair — not the silence.</p>
  */
 @Slf4j
 @Service
@@ -74,6 +92,10 @@ public class WorkItemEventService {
 
     /** Default page size, same shape as the documents endpoint. */
     public static final int DEFAULT_PAGE_SIZE = 50;
+
+    /** Read type of the {@code payload} column, the counterpart of {@link #toJson}. */
+    private static final TypeReference<Map<String, Object>> PAYLOAD_TYPE = new TypeReference<>() {
+    };
 
     private final WorkItemEventRepository workItemEventRepository;
     private final ObjectMapper objectMapper;
@@ -173,6 +195,51 @@ public class WorkItemEventService {
     public List<WorkItemEvent> findEventsInWindow(LocalDateTime from, LocalDateTime to) {
         return workItemEventRepository
                 .findByCreatedAtBetweenOrderByWorkItemIdAscCreatedAtAscIdAsc(from, to);
+    }
+
+    /**
+     * WIKI4AI-214: the newest event of any of {@code events} on any of {@code workItemIds}.
+     *
+     * <p>Two callers, one question each. The claim path asks "was this item taken from
+     * somebody by the reaper, and when" — the answer decides whether the item is still
+     * reserved for the actor who lost it. The sweep asks "have I already warned about this
+     * lease" — the answer decides whether a warning is written or skipped. Both are the
+     * same lookup: the last row of a kind, by id, which is the ordering key of this table
+     * ({@code id}, not {@code created_at}: two events in the same millisecond still have a
+     * last one).</p>
+     *
+     * <p>No {@code @Query} is added for this and none is needed: the derived finder already
+     * exists on the repository, and the guard tests of WIKI4AI-154 keep hand-written queries
+     * off this table on purpose.</p>
+     */
+    public Optional<WorkItemEvent> latestEventOf(Collection<Long> workItemIds, Collection<String> events) {
+        if (workItemIds == null || workItemIds.isEmpty() || events == null || events.isEmpty()) {
+            return Optional.empty();
+        }
+        return workItemEventRepository
+                .findFirstByWorkItemIdInAndEventInOrderByIdDesc(workItemIds, events);
+    }
+
+    /**
+     * The payload of an event as a map. An event without a payload reads as an empty map
+     * rather than null, so a caller that asks "which lease did that warning speak about"
+     * does not have to know that payloads are optional.
+     *
+     * <p>The payload column is a JSON string written by {@link #toJson}; unparsable content
+     * is not an error worth throwing in a read path — it is logged and reads as empty.</p>
+     */
+    public Map<String, Object> payloadOf(WorkItemEvent event) {
+        if (event == null || event.getPayload() == null || event.getPayload().isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(event.getPayload(), PAYLOAD_TYPE);
+            return parsed == null ? Map.of() : parsed;
+        } catch (JsonProcessingException e) {
+            log.warn("Could not parse the payload of work item event {}; reading it as empty: {}",
+                    event.getId(), e.getMessage());
+            return Map.of();
+        }
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

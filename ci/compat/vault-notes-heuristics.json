@@ -1,0 +1,108 @@
+{
+  "comment": "WIKI4AI-242 parity contract: the MCP heuristics (mcp-server/mcp_server.py, WIKI4AI-242 block) and the webui heuristics (frontend/src/utils/vaultNotesSecrets.ts) must return identical findings for every case here. A finding is kind + character position, never the value. All values are artificial demo strings.",
+  "cases": [
+    {
+      "name": "plain-prose",
+      "text": "Reset password via the admin panel when locked out.",
+      "findings": []
+    },
+    {
+      "name": "prose-password-word",
+      "text": "The password rotation policy is quarterly.",
+      "findings": []
+    },
+    {
+      "name": "ticket-not-secret",
+      "text": "token WIKI4AI-242",
+      "findings": []
+    },
+    {
+      "name": "gitlab-pat",
+      "text": "login token glpat-DEMO-HODNOTA-NIE-TAJOMSTVO pre CI",
+      "findings": [
+        {
+          "kind": "gitlab-pat",
+          "position": 12
+        }
+      ]
+    },
+    {
+      "name": "w4a-token",
+      "text": "agent token w4a_DEMO_TOKEN_NIE_TAJOMSTVO_1234",
+      "findings": [
+        {
+          "kind": "w4a-agent-token",
+          "position": 12
+        },
+        {
+          "kind": "labeled-secret",
+          "position": 6
+        }
+      ]
+    },
+    {
+      "name": "jwt",
+      "text": "session eyJDEMOHEADER0.eyJDEMOPAYLOAD0.SIGNATUREDEMOPART0",
+      "findings": [
+        {
+          "kind": "jwt",
+          "position": 8
+        }
+      ]
+    },
+    {
+      "name": "private-key",
+      "text": "kluc: -----BEGIN OPENSSH PRIVATE KEY-----",
+      "findings": [
+        {
+          "kind": "private-key-block",
+          "position": 6
+        }
+      ]
+    },
+    {
+      "name": "credential-pair",
+      "text": "user / heslo na staging",
+      "findings": [
+        {
+          "kind": "credential-pair",
+          "position": 0
+        }
+      ]
+    },
+    {
+      "name": "labeled-secret",
+      "text": "heslo: FakeHeslo123",
+      "findings": [
+        {
+          "kind": "labeled-secret",
+          "position": 0
+        }
+      ]
+    },
+    {
+      "name": "high-entropy",
+      "text": "backup blob: aB3dE7fG9hJ2kL5mN8pQ1rS4tU6vW9xY",
+      "findings": [
+        {
+          "kind": "high-entropy-token",
+          "position": 13
+        }
+      ]
+    },
+    {
+      "name": "multi-kind",
+      "text": "glpat-DEMO-HODNOTA-NIE-TAJOMSTVO a heslo: FakeHeslo123",
+      "findings": [
+        {
+          "kind": "gitlab-pat",
+          "position": 0
+        },
+        {
+          "kind": "labeled-secret",
+          "position": 35
+        }
+      ]
+    }
+  ]
+}

@@ -6,6 +6,10 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
+import com.wiki4ai.util.Times;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+
 
 /**
  * Response view of a {@code Reservation} (WIKI4AI-155..157).
@@ -51,4 +55,38 @@ public class ReservationDTO {
     private LocalDateTime releasedAt;
 
     private LocalDateTime createdAt;
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code expiresAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getExpiresAtUtc() {
+        return Times.utc(this.expiresAt);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code releasedAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getReleasedAtUtc() {
+        return Times.utc(this.releasedAt);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code createdAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getCreatedAtUtc() {
+        return Times.utc(this.createdAt);
+    }
+
 }

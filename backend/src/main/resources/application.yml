@@ -188,6 +188,106 @@ wiki4ai:
     reservation-ttl-minutes: ${WIKI4AI_RESOURCES_RESERVATION_TTL_MINUTES:60}
     reaper-interval-ms: ${WIKI4AI_RESOURCES_REAPER_INTERVAL_MS:60000}
     scheduling-enabled: ${WIKI4AI_RESOURCES_SCHEDULING:true}
+  # Wake secret at rest (WI 104, follow-up WIKI4AI-218). AES-256-GCM key for
+  # actor_wake_configs.secret: base64 of 32 raw bytes, e.g. `openssl rand -base64 32`.
+  #   unset  - secrets keep being stored plaintext (status quo ante), warned at WARN
+  #            on startup; the app still boots, because an outage caused by a missing
+  #            optional property is not security.
+  #   set    - new writes seal the secret into secret_ciphertext and legacy plaintext
+  #            rows are backfilled at startup (WakeSecretBackfillRunner, idempotent).
+  #   set but malformed (not base64 / not 32 bytes) - ERROR at startup, treated as
+  #            unset; already-encrypted rows then fail delivery with a named cause
+  #            rather than signing with a wrong key.
+  wake:
+    secret-key: ${WIKI4AI_WAKE_SECRET_KEY:}
+
+  # Presence staleness (WIKI4AI-224). How old actors.last_seen_at may be before an
+  # actor READS as 'offline'. The derived value is never written: presence_status
+  # keeps exactly what the agent reported, so one response can answer both "what did
+  # it say" (presenceStatus) and "how do we see it now" (presenceEffective). Writing
+  # 'offline' would also need a migration - ck_actors_presence_status (V17) lists
+  # only idle|working|busy - and the migration ladder is reserved.
+  # 10 is the number the card names. The heartbeat throttle floor is 30 s, so an
+  # agent that heartbeats at all is nowhere near this threshold; it separates the
+  # agent that stopped, not the agent that is chatty.
+  presence:
+    stale-minutes: ${WIKI4AI_PRESENCE_STALE_MINUTES:10}
+
+  # Escalation budgets (WIKI4AI-238). 'approval-minutes' is the DEFAULT per-project
+  # budget N for the director -> owner stage of an undecided approval_request: the
+  # director is named the moment the agent asks (the agent is blocked, !88), and if
+  # nobody decides within N minutes the same request becomes the project owner's
+  # problem too. A project overrides N with approvalEscalationMinutes on its
+  # escalation policy (WIKI4AI-228, V47). 30 is a safe default, not a magic domain
+  # number: the card's incident stood 68 minutes unattended, and a director who
+  # answers real requests answers well inside half an hour — the default exists to
+  # catch the ones that fall through, not to race an attentive director. A passed
+  # deadline only ever flags; it never decides anything by itself (D-100).
+  escalation:
+    approval-minutes: ${WIKI4AI_ESCALATION_APPROVAL_MINUTES:30}
+
+  # Window thresholds (WIKI4AI-251 MR2). Both are the card's numbers and both are
+  # configuration, for the reason every other threshold here is: the right value depends
+  # on how often the thing that reads it runs, and retuning it must not need a release.
+  #   window-closing-minutes - a claim is refused with 409 WINDOW_CLOSING when the
+  #     actor's window, or that of a resource the item is holding, ends inside this
+  #     many minutes. 15 is the card's number; it is also the moment the inbox starts
+  #     carrying a 'window_closing' entry, so the refusal is never a surprise. 0 or less
+  #     switches the gate off - legitimate for a deployment whose actors have no
+  #     schedules at all.
+  #   due-window-minutes - half-width of the [now-N, now+N] band that
+  #     GET /api/v1/resources/due-actions sweeps. 2 is the card's number. An adapter
+  #     polling every minute needs the past half of the band, or a boundary landing
+  #     between two polls is missed. WIKI4AI-257 corrected the rest of that sentence:
+  #     widening this is the wrong answer to a five-minute timer - a ±2 band is 4 minutes
+  #     wide, so no value under 3 leaves no gap, and at that width every boundary is
+  #     offered several times per poll. The answer is `since`, below.
+  #   due-lookback-max-minutes - how far back `since` may pull the lower bound of the same
+  #     sweep (WIKI4AI-257). The band is computed, not stored, so an unbounded `since`
+  #     would make a stale state.json cost schedule arithmetic per resource per poll,
+  #     forever. 15 covers the interval the adapter README recommends with room for a
+  #     missed run or two; when the clamp bites the response says so (sinceCapped=true)
+  #     instead of answering "nothing was due".
+  availability:
+    window-closing-minutes: ${WIKI4AI_AVAILABILITY_WINDOW_CLOSING_MINUTES:15}
+    due-window-minutes: ${WIKI4AI_AVAILABILITY_DUE_WINDOW_MINUTES:2}
+    due-lookback-max-minutes: ${WIKI4AI_AVAILABILITY_DUE_LOOKBACK_MAX_MINUTES:15}
+
+  # Health-report rules (WIKI4AI-232). Thresholds, not constants: the number that
+  # separates "tight" from "about to die" is a guess until the first week of real
+  # reports says otherwise, and retuning it must not need a release. 85 is the number
+  # the card names; 2x compaction failure inside an hour is the other one — a single
+  # failed compaction is normal, the second one is the shape of a session that will
+  # not survive its next turn.
+  health:
+    context-threshold: ${WIKI4AI_HEALTH_CONTEXT_THRESHOLD:85}
+    compaction-threshold: ${WIKI4AI_HEALTH_COMPACTION_THRESHOLD:2}
+    compaction-window-minutes: ${WIKI4AI_HEALTH_COMPACTION_WINDOW_MINUTES:60}
+
+  # Validácia gramatiky externalRef na write path (WIKI4AI-255). Gramatiku drží
+  # 231 (ExternalRefSyntax: jira PROJECTKEY-N, github owner/repo#N, max 128 znakov).
+  #   warn   (default) - neplatný ref sa prijme a loguje WARN-om; na čítaní ostáva
+  #                      explicitný UNMAPPABLE_REF riadok v GET external-drift (231
+  #                      MR3). Existujúci klienti s voľným refom sa nepokazia.
+  #   reject           - POST/PUT s neplatným refom → 400 menujúca UNMAPPABLE_REF.
+  #                      Zapína prevádzkovateľ po odsúhlasení (D-100: neaditívna
+  #                      zmena správania API).
+  external-ref:
+    validation: ${WIKI4AI_EXTERNAL_REF_VALIDATION:warn}
+
+  # Externé trackery (WIKI4AI-231 MR2). Prázdne výchozie: nezadaný token
+  # znamená žiadny adaptér — explicitná chyba (503), nie adaptér s prázdnu
+  # kredencialou. Tajomstvá prichádzajú iba z prostredia (WIKI4AI_JIRA_TOKEN,
+  # WIKI4AI_GITHUB_TOKEN); v repozitári nie je žiadne heslo ani URL — stráž
+  # LiveAdapterSecretGuardTest to drží.
+  external:
+    jira:
+      base-url: ${WIKI4AI_JIRA_BASE_URL:}
+      token: ${WIKI4AI_JIRA_TOKEN:}
+      email: ${WIKI4AI_JIRA_EMAIL:}
+    github:
+      base-url: ${WIKI4AI_GITHUB_BASE_URL:}
+      token: ${WIKI4AI_GITHUB_TOKEN:}
 
 # Embedding sidecar (WIKI4AI-35, epic WIKI4AI-26).
 # In the docker stack the service name is 'embedding' on port 8030.

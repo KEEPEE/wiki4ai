@@ -8,6 +8,10 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
+import com.wiki4ai.util.Times;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+
 
 /**
  * Data Transfer Object for one entry of the work item timeline (WIKI4AI-146).
@@ -51,4 +55,17 @@ public class WorkItemEventDTO {
 
     @Schema(description = "Kedy sa zmena stala")
     private LocalDateTime createdAt;
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code createdAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @Schema(accessMode = Schema.AccessMode.READ_ONLY, description = "createdAt ako ISO 8601 s 'Z' (UTC), WIKI4AI-221")
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getCreatedAtUtc() {
+        return Times.utc(this.createdAt);
+    }
+
 }

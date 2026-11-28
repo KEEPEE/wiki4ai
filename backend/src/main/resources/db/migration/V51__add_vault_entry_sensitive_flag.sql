@@ -1,0 +1,32 @@
+-- WIKI4AI-264 (P0 bezpečnosť): príznak `sensitive` na vault_entries.
+--
+-- Karta WIKI4AI-264 navrhuje, aby čítanie entry označenej `sensitive` agentom vyvolalo
+-- udalosť do inboxu vlastníka. Inboxové streamy (WIKI4AI-245) sú však viazané na work
+-- items, komentáre a mentions — čítanie vaultu work item nie je a ôsmy stream by menil
+-- formát kurzuza aj deduplikáciu. Notifikácia preto zostáva follow-up (písané do MR) a
+-- tento commit prináša to, čo notifikáciu pripravuje: označenie, KTORÁ entry je citlivá,
+-- a jeho prenos do auditu (V50 `sensitive` stĺpec), aby sa „kto kedy čítal citlivé entry"
+-- dal dnes odpovedať dotazom do logu aj bez push-notifikácie.
+--
+-- Príznak je METADATÁ, nie tajomstvo: šifrované pole sa nemení, blob na riadku ostáva
+-- byte-for-byte ten istý — vault dešifruje klient a server o obsahu nevie nič. Práve
+-- preto môže stĺpec existovať bez re-šifrovania a bez dotyku do kľúčovej hierarchie
+-- (V29, crypto_version).
+--
+-- DEFAULT FALSE je celá polovica kompatibility: existujúce riadky ani súčasný frontend
+-- príznak neposielajú, a predsa nesmú znamenať NULL — „nevypnuté" a „neoznačené" musia
+-- byť jeden stav, inak by KAŽDÁ entry bola raz citlivá a audit by klamal. Entita má
+-- stĺpec NOT NULL s rovnakým defaultom, lebo postgres profil validuje schému oproti
+-- entite (ddl-auto: validate).
+--
+-- Na UPDATE sa NULL v tele requestu správa ako „nezmenené" (VaultService), nie ako
+-- „vymaž" — súčasný frontend pole neposiela a update bez neho nesmie ticho zmazať
+-- označenie, ktoré človek nastavil.
+--
+-- Ladder (D-104, D-105): V50 (toto MR, WIKI4AI-264) je pred touto migráciou; obe sú
+-- rezervované na work iteme 264 PRED prvým commitom, ktorý ich nesie. Ďalšie voľné
+-- číslo je V52. Testy bežia na H2 s vypnutým Flyway; vykonáva ich len pipeline
+-- (migrate-postgres, D-106).
+
+ALTER TABLE vault_entries
+    ADD COLUMN sensitive BOOLEAN NOT NULL DEFAULT FALSE;

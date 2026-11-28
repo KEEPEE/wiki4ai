@@ -72,6 +72,16 @@ def reset_jwt_token_fixture():
     yield
 
 
+@pytest.fixture(autouse=True)
+def reset_vault_key_cache_fixture():
+    # WIKI4AI-203: the per-session key cache must not leak across tests, or a
+    # cached DEK would hide the derivation a test is trying to observe.
+    from mcp_server import _vault_key_cache_clear
+    _vault_key_cache_clear()
+    yield
+    _vault_key_cache_clear()
+
+
 def _mock_response(body):
     """Build a mock urlopen() context-manager response with a JSON body."""
     resp = MagicMock()
@@ -398,13 +408,13 @@ class TestVaultListAndSearchEntries:
 
         result = vault_list_entries()
 
-        assert result == [{
+        assert result == {"items": [{
             "id": 1, "title": "GitHub", "url": "https://github.com", "groupPath": "/Work",
             "cryptoVersion": 2,
             "createdAt": "2026-01-01T00:00:00", "updatedAt": "2026-01-01T00:00:00",
-        }]
-        assert "username" not in result[0]
-        assert "password" not in result[0]
+        }]}
+        assert "username" not in result["items"][0]
+        assert "password" not in result["items"][0]
         # Only one HTTP call - no key derivation needed for metadata.
         assert mock_urlopen.call_count == 1
 
@@ -413,7 +423,7 @@ class TestVaultListAndSearchEntries:
         mock_urlopen.return_value = _mock_response([
             {"id": 1, "title": "Old", "createdAt": "x", "updatedAt": "y"}
         ])
-        assert vault_list_entries()[0]["cryptoVersion"] == 1
+        assert vault_list_entries()["items"][0]["cryptoVersion"] == 1
 
     @patch("mcp_server.urlopen")
     def test_search_entries_encodes_query_and_group_path(self, mock_urlopen):

@@ -236,15 +236,31 @@
   flex-direction: column;
   gap: 2px;
   overflow: hidden;
+  /* ARIA fix: plain container — the create action is the "+" button below,
+     the detail actions are the pills. The cell itself is not clickable. */
+}
+
+/* All-day strip create button — one real control per action. */
+.cal-allday-add {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 1px 6px;
+  border-radius: 4px;
   cursor: pointer;
-  transition: background-color var(--transition-fast);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
-.cal-week-allday-cell:hover {
+.cal-allday-add:hover {
   background: var(--glass-strong);
+  color: var(--text-primary);
 }
 
-.cal-week-allday-cell:focus-visible {
+.cal-allday-add:focus-visible {
   box-shadow: var(--focus-ring-shadow);
 }
 
@@ -294,7 +310,15 @@
   background: var(--glow-cyan);
 }
 
+/* Hour slot — a real <button> (was div[role=button]); the reset keeps the
+   plain grid-row look identical to the old div. */
 .cal-hour-cell {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
   border-top: 1px solid var(--glass-border);
   cursor: pointer;
   transition: background-color var(--transition-fast);
@@ -443,7 +467,8 @@
   background: var(--glass-bg);
   border: 1px solid transparent;
   padding: 0.4rem;
-  cursor: pointer;
+  /* ARIA fix: plain container — its actions are real buttons (day number,
+     pills, "+N more"), so the cell itself no longer advertises clickability. */
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
@@ -453,11 +478,6 @@
 .cal-cell:hover {
   background: var(--glass-strong);
   border-color: var(--border-default);
-}
-
-.cal-cell:focus-visible {
-  border-color: var(--primary);
-  box-shadow: var(--focus-ring-shadow);
 }
 
 /* Days from the adjacent month — dimmed */
@@ -472,10 +492,27 @@
   box-shadow: inset 0 0 18px var(--glow-cyan);
 }
 
+/* Day number — a real <button> owning the "create event on this day" action
+   (was a span inside a div[role=button] wrapper). Reset keeps the old look. */
 .cal-day-number {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0 2px;
+  font-family: inherit;
   font-size: 0.8rem;
   color: var(--text-secondary);
   line-height: 1;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.cal-day-number:hover {
+  color: var(--text-primary);
+}
+
+.cal-day-number:focus-visible {
+  box-shadow: var(--focus-ring-shadow);
 }
 
 .cal-day-number-today {
@@ -589,15 +626,83 @@
   opacity: 0.9;
 }
 
+/* WIKI4AI-104: "+N more" is a control, not a hint. It is a real <button> now,
+   so it needs a visible hit area: WCAG 2.5.8 (target size, minimum) asks for
+   24×24 CSS px, which a bare 0.7rem line of text never reaches. Preflight
+   already zeroes the button border and background, so only the affordance is
+   declared here — and the WIKI4AI-115 rule survives: in a narrow column the
+   label clips with an ellipsis, it never widens the pill column. */
 .cal-more {
-  font-size: 0.7rem;
-  color: var(--text-muted);
-  padding-left: 0.2rem;
-  /* WIKI4AI-115: in narrow columns the hint must wrap/clip inside the cell,
-     never push the pill column wider (ellipsis instead of a line break). */
+  display: block;
+  min-height: 1.5rem; /* 24px target */
   max-width: 100%;
+  padding: 0.2rem 0.45rem;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  line-height: 1.1rem;
+  color: var(--text-muted);
+  text-align: left;
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.cal-more:hover {
+  color: var(--primary);
+  background: var(--glass-bg-hover);
+}
+
+/* ── Day overflow dialog (WIKI4AI-104) ───────────────────────────────────── */
+
+.cal-day-modal {
+  max-width: 480px;
+}
+
+.cal-day-list {
+  list-style: none;
+  margin: 0 0 1.25rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+/* Rows are buttons, not list text: each one opens the event detail, from which
+   edit and delete work. 2.25rem tall — comfortably above the 24px minimum. */
+.cal-day-list-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  background: var(--glass-bg);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cal-day-list-row:hover {
+  border-color: var(--primary);
+  background: var(--glass-bg-hover);
+}
+
+.cal-day-list-time {
+  flex: none;
+  min-width: 3.2rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.cal-day-list-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 

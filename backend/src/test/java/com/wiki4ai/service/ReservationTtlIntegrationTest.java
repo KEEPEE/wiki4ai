@@ -131,7 +131,11 @@ class ReservationTtlIntegrationTest {
         saveActor("res157-admin-agent", Actor.KIND_AGENT, ADMIN);
         saveActor("res157-agent", Actor.KIND_AGENT, OWNER);
 
-        authenticate(ADMIN, actorRepository.findByHandle("res157-admin-agent").orElseThrow().getId());
+        // WIKI4AI-141: the fixture caller creates resources over the ledger endpoint;
+        // that no longer rides the account's ADMIN role, so the caller carries the
+        // family's own rung, 'admin:resources'.
+        authenticate(ADMIN, actorRepository.findByHandle("res157-admin-agent").orElseThrow().getId(),
+                List.of("read", "write", "admin:resources"));
     }
 
     @AfterEach
@@ -177,11 +181,15 @@ class ReservationTtlIntegrationTest {
     }
 
     private void authenticate(String username, Long actorId) {
+        authenticate(username, actorId, List.of("read", "write"));
+    }
+
+    private void authenticate(String username, Long actorId, List<String> scopes) {
         UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                 username, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
         authentication.setDetails(new ApiTokenAuthenticationDetails(1L,
                 userRepository.findByUsername(username).orElseThrow().getId(), actorId,
-                List.of("read", "write")));
+                scopes));
         SecurityContextHolder.getContext().setAuthentication(authentication);
     }
 

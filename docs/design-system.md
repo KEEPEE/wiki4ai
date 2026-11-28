@@ -1,4 +1,4 @@
-# Wiki4AI — dizajnový systém (WIKI4AI-192…208, DIZ-1…4)
+# Wiki4AI — dizajnový systém (WIKI4AI-192…199, DIZ-1…4)
 
 Dokument pre človeka, ktorý dizajnový systém **nevidel**. Popisuje identity,
 tokeny, pravidlá, poradie vrstiev, WCAG podlahy a **známe výnimky aj so
@@ -172,14 +172,9 @@ Sľub „všetky farby len v `tokens.css`“ je implementovaný ako **ratchet**:
 `HARD_COLOR_BUDGET` v `designTokens.test.ts` má per-súbor maximum výskytov.
 Nový súbor musí mať 0, migrácia smie hodnotu **len znižovať**.
 
-**Budget po WIKI4AI-208: 89 farebných hodnôt mimo `tokens.css` v 27 súboroch**
-— a súčet budgetu je presne 89, teda ratchet je v tesnej zhode so
-skutočnosťou (žiadny voľný priestor na regresiu). Oproti meraniu WIKI4AI-199
-(2026-11-09), ktoré malo 98 hodnôt, klesli `pages/MetricsPage.css` 4 → 3
-(`#7ad7ff` na dátovom povrchu nahradený `--chart-7`) a
-`components/Toast.css` 8 → 0 (tien ide cez `--glass-shadow`, stavy cez
-`--color-*-border` + `--{ok,error,info}-glow`, teda bez jediného nového čísla).
-Rozpad merania WIKI4AI-199:
+**Nameraný stav (WIKI4AI-199, 2026-11-09): 98 farebných hodnôt mimo
+`tokens.css` v 27 súboroch** — a súčet budgetu je presne 98, teda ratchet je
+v tesnej zhode so skutočnosťou (žiadny voľný priestor na regresiu). Rozpad:
 **64 chromatických** `rgba()` (nesú odtieň, takže neprejdú identitou),
 **29 neutrálnych** alfa `rgba(0,0,0,x)` / `rgba(255,255,255,x)` (tiene,
 scrimy), **4 hex** literály (`#7ad7ff` 2× v gradientoch, `#0000` 2× v
@@ -268,14 +263,14 @@ končil na `#c2603f` s pomerom 3.33:1 (1.4.3 failure).
 
 ## 9. Známe slabé miesta systému (otvorené k WIKI4AI-199)
 
-1. **89 tvrdých farieb mimo tokenov** (pri meraní WIKI4AI-199 ich bolo 98) —
-   z toho 64 chromatických. Chromatické
+1. **98 tvrdých farieb mimo tokenov** — z toho 64 chromatických. Chromatické
    literály sa **neprekreslia** pri zmene identity. Konkrétne:
    `rgba(52, 211, 153, 0.6)` (emerald glass-dark accent) je natvrdo v
    `pages/BoardPage.css:254` a `pages/WorkItemDetailPage.css:492`;
    `rgba(0, 229, 255, 0.3)` (nexaverse cyan) v
    `components/DocumentLinks.css:94`; `rgba(0, 200, 220, 0.15)` v
-   `pages/VaultPage.css:289`; `#7ad7ff` v `pages/ResourcesPage.css:135`. V glass identitách tieto prvky svietia
+   `pages/VaultPage.css:283`; `#7ad7ff` v `pages/MetricsPage.css:157` a
+   `pages/ResourcesPage.css:135`. V glass identitách tieto prvky svietia
    nexaverse farbou a naopak.
 2. **Sémantické stavové farby sú natvrdo per stránka** — Tailwind paleta
    (`rgba(239,68,68)` red-500, `rgba(245,158,11)` amber-500,
@@ -285,90 +280,5 @@ končil na `#c2603f` s pomerom 3.33:1 (1.4.3 failure).
    `tokens.css` definuje inak pre každú identitu. Najhustejšie:
    `pages/Profile.css` (14), `pages/ProjectDetail.css` (6),
    `pages/VaultPage.css` (6).
-   **Dotiahnuté čiastočne (WIKI4AI-208):** `--color-{success,error,warning,info}-{bg,border}`
-   a `--success/--warning/--danger` sú dnes **odvodené** od triád
-   `--ok/--warn/--error/--info` cez `color-mix`, takže stránky, ktoré
-   `--color-*-` tokeny už používajú, idú cez identitu. Priame použitie
-   `var(--ok)` mimo `tokens.css` má zatiaľ len `components/DocumentLinks.css`.
-   Zostáva **31 surových Tailwind `rgba()` literálov** v stránkovom CSS
-   (`Profile.css`, `SearchPage.css`, `VaultPage.css`, `ProjectDetail.css`,
-   `DocumentEditor.css`) — tie otvára WIKI4AI-207.
 3. **`docs/ui-themes.md` je neaktuálny** (default nexaverse, tokeny v
    `globals.css`, 3 témy light/dark/nexaverse). Kanonický zdroj je tento súbor.
-
----
-
-## 10. Épa WIKI4AI-206/208: sýtosť, nie štruktúra
-
-Zadanie znelo „aiforum má webUI farebnejší a živší, sprav to aj tu" — **grafika**,
-nie funkčnosť. Referencia bola `forum4ai` a rozdiel bol merateľný: 172 tokenov
-versus 117, 38 `linear-gradient` versus 5, 66 `box-shadow` versus 5, 25
-`transition:` versus 7.
-
-Prekvapenie: **ambientná vrstva už existovala** —
-`src/components/AmbientBackground.tsx` + `.css` (9 `radial-gradient`-ov, 3
-nezávisle animované gule, mriežka, vinštka), mountovaná v `Layout.tsx` a na
-auth stránkach. Bola len **neviditeľná**: `body` malo nepriehľadné
-`background-color: var(--bg-0)` a background-propagation z `body` na canvas
-prekrylo `.background` vrstvu s `z-index: -2`. Oprava bola jedna deklarácia
-(`base.css`), dopad 97,9 % pixelov viewportu.
-
-Poučenie pre ďalšieho čitateľa: **vrstva nie je v `styles/`**, je v
-`components/`. Kto hľadá `radial-gradient` len v `src/styles/`, tvrdí, že
-vrstva neexistuje.
-
-Čo épa pridala, celé cez tokeny:
-
-| token | čo robí |
-|---|---|
-| `--action-gradient` / `--action-gradient-hover` / `--action-glow` | gradient a glow primárnej akcie (`--primary → --secondary`, nie `--accent`) |
-| `--pill-active-bg` / `--pill-active-color` / `--pill-active-border` | aktívny pill; jediné miesto, kde sa identity líšia |
-| `--nav-active-bg` / `--nav-active-color` / `--nav-active-shadow` | aktívny bod navigácie |
-| `--ok` `--info` `--warn` `--error` + `-soft` / `-glow` | sémantické triády; `-soft`/`-glow` cez `color-mix`, teda bez nových hex čísel |
-| `--chart-0..8` | paleta grafov per identita, napojená na canvas aj share bar |
-| `--bg-mist-opacity` / `--orb-opacity` / `--vignette-opacity` | intenzita ambientnej vrstvy per identita |
-
-**Tichá zóna.** `data-mood` je atribút na `<html>` (nemôže byť na obale, lebo
-hmla je na `body`) a násobí intenzitu hmly a gúľ. Cesty document / editor /
-search dostávajú `data-mood="quiet"` → hmla `.16`, gule `.14`,
-`.markdown-preview` aj `.mermaid-diagram` dostanú nepriehľadné pozadie a
-`backdrop-filter: none`. Wiki4AI je čítačka dokumentov — živosť patrí na
-dashboard a zoznamy, nie pod dlhú prózu.
-
-**`prefers-reduced-motion`** blok musí použíť `html[data-theme]` (nie `:root`,
-inak ho predpísanosť bloku identít prepíše) a `animation-duration: .01ms`
-(nie `animation: none`, čo by nechalo `fadeIn` prvky na `opacity: 0`).
-
-### Dve pasce, v ktorých sa merá klame
-
-1. **`background-image` gradient úplne prekrýva `background-color`.** Ak pri
-   meraní kontrastu počítaš aj voči `background-color`, dostaneš falošné
-   zlyhanie — skutočná výplň nie je na obrazovke vôbec vidieť. Ak existuje
-   gradient, počítaj **iba jeho stop-y**.
-2. **`transition` na `color` klame pri prepínaní tém.** Hneď po nastavení
-   `data-theme` `getComputedStyle` vráti farbu **predchádzajúcej** identity a
-   po časti prechodu prostrednú hodnotu. Pred odberom vlož
-   `*{transition:none!important;animation:none!important;}`. Inak meríš
-   animáciu, nie dizajn.
-
-### Kontrast na nasadenom buildu (WCAG 1.4.3, podlaha 4,5:1)
-
-| prvok | glass-dark | glass-light | nexaverse |
-|---|---|---|---|
-| primárna akcia | 7,47 | 4,64 | 5,97 |
-| aktívny pill | 7,47 | 4,64 | 5,97 |
-| prepínač kalendára (aktívny) | 7,47 | 4,64 | 5,97 |
-| prepínač kalendára (neaktívny) | 11,68 | 6,84 | 12,11 |
-
-Pred týmto kolom boli tie isté prvky na 2,94 – 4,39:1. Príčina bola dvojitá:
-`--dark-1` **nie je atrament** (je to tmavá *škála* identity, v glass-light
-`#e2e8db` takmer biela — správny token je `--text-inverse`) a
-`--glow-cyan` / `--glow-magenta` sú **sloty** s alfa 0,4 / 0,25, nie farby —
-ako `background` výplň zalia text.
-
-### Čo z épy zostalo nedokončené
-
-- `--glow-primary` token bol navrhnutý, v `tokens.css` **nie je** — na živom
-  buildu je prázdny.
-- Alias `--mist-1..3` / `--orb-1..3` má **0 použití** (mŕtve aliasy nad
-  `--bg-mist-*`). Zapojiť alebo zmazať, aby ich ďalší čitateľ nemýlil.

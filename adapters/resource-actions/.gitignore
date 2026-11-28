@@ -1,0 +1,6 @@
+# Adaptér si pri svojom behu píše vlastný stav — nie je to zdrojový kód.
+# state.json je deduplikácia tohto hostiteľa: čo už tento adaptér videl,
+# a preto sa nikdy nedostáva do repozitára ani medzi hostiteľov.
+state.json
+state.json.tmp
+__pycache__/

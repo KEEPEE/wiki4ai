@@ -90,10 +90,26 @@ const MetricsIcon = () => (
   </Svg>
 );
 
+// WIKI4AI-247: a rising line — throughput per actor, one call per day.
+const ThroughputIcon = () => (
+  <Svg>
+    <polyline points="3 17 9 11 13 15 21 7" />
+    <polyline points="15 7 21 7 21 13" />
+  </Svg>
+);
+
 const ProfileIcon = () => (
   <Svg>
     <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
     <circle cx="12" cy="7" r="4" />
+  </Svg>
+);
+
+// WIKI4AI-237: the stack — an ordered list with a rank line beside each row.
+const QueueIcon = () => (
+  <Svg>
+    <path d="M8 6h13M8 12h13M8 18h13" />
+    <path d="M3 6h.01M3 12h.01M3 18h.01" />
   </Svg>
 );
 
@@ -140,8 +156,10 @@ const NAV_SECTIONS: NavSection[] = [
     titleKey: 'layout.nav.sectionCoordination',
     items: [
       { to: '/agents', labelKey: 'layout.agents', icon: AgentsIcon, testId: 'sidebar-agents' },
+      { to: '/queue', labelKey: 'layout.queue', icon: QueueIcon, testId: 'sidebar-queue' },
       { to: '/resources', labelKey: 'layout.resources', icon: ResourcesIcon, testId: 'sidebar-resources' },
       { to: '/metrics', labelKey: 'layout.metrics', icon: MetricsIcon, testId: 'sidebar-metrics' },
+      { to: '/throughput', labelKey: 'layout.throughput', icon: ThroughputIcon, testId: 'sidebar-throughput' },
     ],
   },
   {

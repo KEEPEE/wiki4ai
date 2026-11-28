@@ -3,17 +3,20 @@ package com.wiki4ai.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wiki4ai.config.JwtAuthenticationFilter.ApiTokenAuthenticationDetails;
+import com.wiki4ai.dto.InboxItemDTO;
 import com.wiki4ai.dto.ProjectCreateDTO;
 import com.wiki4ai.dto.UnseenEventsDTO;
 import com.wiki4ai.exception.BadRequestException;
 import com.wiki4ai.model.Actor;
 import com.wiki4ai.model.Project;
 import com.wiki4ai.model.ProjectActor;
+import com.wiki4ai.model.ProjectEscalationPolicy;
 import com.wiki4ai.model.Role;
 import com.wiki4ai.model.User;
 import com.wiki4ai.repository.ActorRepository;
 import com.wiki4ai.repository.ApiTokenRepository;
 import com.wiki4ai.repository.ProjectActorRepository;
+import com.wiki4ai.repository.ProjectEscalationPolicyRepository;
 import com.wiki4ai.repository.ProjectPermissionRepository;
 import com.wiki4ai.repository.ProjectRepository;
 import com.wiki4ai.repository.UserRepository;
@@ -43,7 +46,9 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -123,6 +128,10 @@ class ActorInboxIntegrationTest {
 
     @Autowired
     private ProjectPermissionRepository projectPermissionRepository;
+
+    /** WIKI4AI-246: the policy row is the only fixture the escalation stream needs. */
+    @Autowired
+    private ProjectEscalationPolicyRepository projectEscalationPolicyRepository;
 
     @Autowired
     private ProjectService projectService;
@@ -242,6 +251,18 @@ class ActorInboxIntegrationTest {
                 username, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
         authentication.setDetails(new ApiTokenAuthenticationDetails(1L, userIdOf(username), actorId,
                 List.of("read", "write")));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+    }
+
+    /**
+     * WIKI4AI-141: a human session — authenticated, no {@code ApiTokenAuthenticationDetails}.
+     * The ADMIN-role branch of the visibility/access rule rides this path only; an
+     * ADMIN-owned token without the {@code admin} scope no longer inherits it.
+     */
+    private void authenticateSession(String username) {
+        UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
+                username, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+        authentication.setDetails(null);
         SecurityContextHolder.getContext().setAuthentication(authentication);
     }
 
@@ -567,7 +588,9 @@ class ActorInboxIntegrationTest {
         @Test
         @DisplayName("an ADMIN user reads any actor's inbox")
         void adminReadsAnyInbox() throws Exception {
-            authenticate(ADMIN, null);
+            // WIKI4AI-141: the ADMIN branch of the inbox rule is a human-session path;
+            // an ADMIN-owned read/write token no longer inherits the account's role.
+            authenticateSession(ADMIN);
             mockMvc.perform(get("/api/v1/actors/" + agentActorId + "/inbox"))
                     .andExpect(status().isOk());
         }
@@ -675,8 +698,13 @@ class ActorInboxIntegrationTest {
             JsonNode inbox = readInbox("?limit=50");
 
             assertThat(streamOf(inbox, "item")).hasSize(50);
+            // WIKI4AI-216: an item walked to 'claimed' also carries its backlog → ready
+            // status comment, and the cap is per stream — 50 items plus 50 comments, not
+            // 50 rows in total. The cap is what this test is about; the second stream is
+            // asserted so the per-stream reading cannot be mistaken for an accident.
+            assertThat(streamOf(inbox, "comment")).hasSize(50);
             assertThat(inbox.get("limit").asInt()).isEqualTo(50);
-            assertThat(inbox.get("totalElements").asInt()).isEqualTo(50);
+            assertThat(inbox.get("totalElements").asInt()).isEqualTo(100);
         }
     }
 
@@ -717,17 +745,31 @@ class ActorInboxIntegrationTest {
             inbox.get("items").forEach(all::add);
 
             assertThat(all).extracting(node -> node.get("stream").asText())
-                    .as("the future-dated comment is LAST even though its id is the smallest of"
-                            + " the three rows")
-                    .containsExactly("item", "item", "comment");
-            assertThat(bodiesOf(streamOf(inbox, "comment"))).containsExactly("written tomorrow");
+                    .as("the future-dated comment is LAST even though its id is smaller than"
+                            + " the comment before it")
+                    // WIKI4AI-216: each of the two items also carries the status comment of
+                    // its backlog → ready step, so the page is five rows instead of three.
+                    // WIKI4AI-249 adds the 'ready → claimed' entry of each claim, making it
+                    // seven. The property under test is untouched — the note written
+                    // "tomorrow" is still the last row of the merged page.
+                    .containsExactly("item", "comment", "comment", "item", "comment", "comment",
+                            "comment");
 
-            long commentId = streamOf(inbox, "comment").get(0).get("id").asLong();
-            long laterItemId = streamOf(inbox, "item").get(1).get("id").asLong();
-            assertThat(commentId)
-                    .as("ordering by id would put the comment before an item created a day"
-                            + " earlier — which is why the merge is chronological")
-                    .isLessThan(laterItemId);
+            List<JsonNode> comments = streamOf(inbox, "comment");
+            assertThat(bodiesOf(comments)).hasSize(5);
+            assertThat(bodiesOf(comments).get(4))
+                    .as("chronological merge: the note dated a day ahead is last")
+                    .isEqualTo("written tomorrow");
+
+            long noteId = comments.stream()
+                    .filter(node -> "written tomorrow".equals(node.get("body").asText()))
+                    .mapToLong(node -> node.get("id").asLong())
+                    .findFirst().orElseThrow();
+            long lastStatusCommentId = comments.get(3).get("id").asLong();
+            assertThat(noteId)
+                    .as("ordering the comment stream by id would put the note before a comment"
+                            + " written a day earlier — which is why the merge is chronological")
+                    .isLessThan(lastStatusCommentId);
         }
 
         @Test
@@ -940,9 +982,52 @@ class ActorInboxIntegrationTest {
                             + " as 1 item with 1 comment. A comment query per item — the N+1"
                             + " AC 154 forbids — would have made this number grow with N.")
                     .isEqualTo(singleItem);
+            // The ceiling is not a magic number: it is one keyset query per inbox stream
+            // plus a fixed handful of lookups. Four streams measured at most 12. WIKI4AI-230
+            // added a fifth stream ('events'), which costs exactly one more query, and
+            // WIKI4AI-246 a sixth ('escalation'), one more again — here the fixture project
+            // names no escalation actor, so the stream costs the single policy lookup that
+            // discovers that and stops. An actor who IS named pays up to three more reads
+            // (the items of those projects, the questions on them, their answers); what keeps
+            // AC 154 true either way is the assertion above: the number does not move with N.
+            //
+            // WIKI4AI-213 raises the ceiling by exactly one, to 15: the 'mention' stream now
+            // has a second half — comments that named this actor in their text — and that
+            // half is ONE keyset query over work_item_comment_mentions, not a query per
+            // comment. The assertion above is what proves it: 20 mentions would still measure
+            // the same 15 as one.
+            //
+            // WIKI4AI-251 MR2 raises it by one more, to 16. The seventh stream
+            // ('window_closing') is derived rather than stored, and deriving it costs one
+            // read here: the availability lookup that discovers this actor has no schedule,
+            // which is where the stream stops. An actor that DOES have a schedule pays one
+            // more still — the lookup of its not-yet-finished overrides — and that number is
+            // fixed by the subject, not by the inbox: it does not move when the inbox grows
+            // from one item to twenty, which is the assertion above and the only one AC 154
+            // actually makes.
+            //
+            // WIKI4AI-151 raises it by one more, to 17. The eighth stream ('vault') is a
+            // projection of vault_read_audit and costs exactly one keyset query: the audit
+            // page for this owner's vault, filtered to granted sensitive single-entry rows
+            // that are not this actor's own reads. The handle of each announced reader is
+            // ONE findAllById over the readers kept on the page — the same arrangement as
+            // the titles of the comment stream — so twenty readers would still measure the
+            // same 17, which is what the assertion above proves. An actor whose owner is
+            // null pays zero: the stream stops before the query.
+            //
+            // WIKI4AI-269 raises it by one more, to 18. The ninth stream
+            // ('question_answered') is a projection of work_item_comments through the
+            // answer-link column V32 added, and it costs exactly one keyset query: the
+            // page of decisions that carry an answer link. The two follow-up reads it can
+            // need — the question rows the page names (ONE findAllById) and the mention
+            // rows for the deduplication (ONE lookup by comment ids and reader) — fire
+            // only when that page has rows, and they are constant in the number of rows,
+            // so twenty answered questions would still measure the same number as one.
+            // Here the fixture has no answered question at all: the page is empty, both
+            // follow-ups are skipped, and the stream costs the single keyset query.
             assertThat(singleItem)
                     .as("and the constant is small: a handful of reads, not a read per row")
-                    .isBetween(1L, 12L);
+                    .isBetween(1L, 18L);
         }
 
         /** One inbox read, measured as the statements Hibernate prepared for it. */
@@ -1052,6 +1137,641 @@ class ActorInboxIntegrationTest {
                                     .containsAnyOf("Scheduled", "Async"));
                 }
             }
+        }
+    }
+
+    // ── WIKI4AI-246: the sixth stream ─────────────────────────────────────────
+
+    /**
+     * The question that stopped being the assignee's problem and became the escalation
+     * actor's.
+     *
+     * <p>What the card promised is that an agent never waits forever: a question carries a
+     * deadline and a fallback, and when the deadline passes without an answer the question
+     * has to reach the actor who can answer it, not sit on the item where it was asked.
+     * The stream is computed, like every other stream here — no scheduler, no push, which
+     * the test above enforces for the whole inbox path.
+     *
+     * <p>The fixtures reuse the outer class: the escalation actor is the second agent of
+     * the public project, so the only thing this nested class adds is the policy row that
+     * names it. That row cascades with the project (V31), so {@code cleanState()} removes
+     * it and this class has no cleanup of its own.
+     */
+    @Nested
+    @DisplayName("WIKI4AI-246: escalated questions — an expired question finds the escalation actor")
+    class EscalatedQuestions {
+
+        @Test
+        @DisplayName("open question whose deadline passed arrives in the escalation actor's inbox")
+        void expiredOpenQuestionReachesTheEscalationActor() throws Exception {
+            escalateTo(strangerActorId);
+            Long itemId = createItem("WI246 which field wins", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_QUESTION,
+                    "Which field wins when both are set?",
+                    questionPayload(LocalDate.now(ZoneOffset.UTC).minusDays(2).toString()));
+
+            authenticate(STRANGER, strangerActorId);
+            List<JsonNode> escalated =
+                    streamOf(readInbox(strangerActorId, ""), InboxItemDTO.STREAM_ESCALATION);
+
+            assertThat(bodiesOf(escalated))
+                    .as("the escalation actor is the reader this stream exists for")
+                    .containsExactly("Which field wins when both are set?");
+            JsonNode item = escalated.get(0);
+            assertThat(item.get("kind").asText())
+                    .isEqualTo(WorkItemCommentContract.KIND_QUESTION);
+            assertThat(item.get("workItemId").asLong()).isEqualTo(itemId);
+            assertThat(item.get("title").asText())
+                    .as("the actor has to know which item to answer on")
+                    .isEqualTo("WI246 which field wins");
+            assertThat(item.get("payload").get(WorkItemCommentContract.QUESTION_DEFAULT_FIELD).asText())
+                    .as("the fallback travels with the question — escalating without it would"
+                            + " send the actor to decide without the agreement the asker wrote")
+                    .isEqualTo("take the recommended option");
+        }
+
+        @Test
+        @DisplayName("a deadline that has not come yet escalates nothing")
+        void futureDeadlineDoesNotEscalate() throws Exception {
+            escalateTo(strangerActorId);
+            Long itemId = createItem("WI246 still open", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_QUESTION,
+                    "Answer me next week, please",
+                    questionPayload(LocalDate.now(ZoneOffset.UTC).plusDays(3).toString()));
+
+            authenticate(STRANGER, strangerActorId);
+            assertThat(streamOf(readInbox(strangerActorId, ""), InboxItemDTO.STREAM_ESCALATION))
+                    .as("a question that can still be answered by its assignee is not yet"
+                            + " anybody else's problem")
+                    .isEmpty();
+        }
+
+        @Test
+        @DisplayName("an answered question stops escalating even though its deadline passed")
+        void answeredQuestionStopsEscalating() throws Exception {
+            escalateTo(strangerActorId);
+            Long itemId = createItem("WI246 answered late", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_QUESTION,
+                    "Was it A or B?",
+                    questionPayload(LocalDate.now(ZoneOffset.UTC).minusDays(1).toString()));
+            Long questionId = workItemCommentRepository
+                    .findByWorkItemIdInAndKindOrderByCreatedAtAscIdAsc(
+                            List.of(itemId), WorkItemCommentContract.KIND_QUESTION)
+                    .get(0).getId();
+            postComment(itemId, WorkItemCommentContract.KIND_DECISION, "It was B.",
+                    Map.of("what", "B", "why", "the contract says so",
+                            "applies_to", "WI246 answered late",
+                            WorkItemCommentService.ANSWERS_QUESTION_FIELD, questionId));
+
+            authenticate(STRANGER, strangerActorId);
+            assertThat(streamOf(readInbox(strangerActorId, ""), InboxItemDTO.STREAM_ESCALATION))
+                    .as("an answer is an answer, even a late one; re-announcing it would train"
+                            + " the actor to ignore the stream")
+                    .isEmpty();
+        }
+
+        @Test
+        @DisplayName("a deadline nobody can read never escalates")
+        void unreadableDeadlineNeverEscalates() throws Exception {
+            escalateTo(strangerActorId);
+            Long itemId = createItem("WI246 vague deadline", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_QUESTION,
+                    "Due 'soon-ish', answer by then",
+                    questionPayload(LocalDate.now(ZoneOffset.UTC).minusDays(1).toString()));
+
+            // The contract refuses an unreadable deadline at the door (422), so the row this
+            // rule needs has to be written the way the domain forbids — the same licence this
+            // class already claims for deleting comments. Such a row can exist in the wild:
+            // it predates the contract, or an ADMIN edited the payload after the fact.
+            jdbcTemplate.update("UPDATE work_item_comments SET payload = ?"
+                            + " WHERE work_item_id = ? AND kind = 'question'",
+                    "{\"blocking\": true, \"deadline\": \"soon-ish\","
+                            + " \"default_if_no_answer\": \"take the recommended option\"}",
+                    itemId);
+
+            authenticate(STRANGER, strangerActorId);
+            assertThat(streamOf(readInbox(strangerActorId, ""), InboxItemDTO.STREAM_ESCALATION))
+                    .as("escalating on a date the asker never wrote would put the escalation"
+                            + " actor's name on a deadline that does not exist")
+                    .isEmpty();
+        }
+
+        @Test
+        @DisplayName("an actor no policy names sees no escalation, and the other streams are untouched")
+        void actorWithoutPolicySeesNothingExtra() throws Exception {
+            escalateTo(strangerActorId);
+            Long itemId = createItem("WI246 for the director", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_QUESTION,
+                    "Only the director knows",
+                    questionPayload(LocalDate.now(ZoneOffset.UTC).minusDays(5).toString()));
+
+            // The asker holds the item's project and wrote the question, but no policy names
+            // them — the question must not escalate back to the person who asked it.
+            List<JsonNode> own = streamOf(readInbox(agentActorId, ""), InboxItemDTO.STREAM_ESCALATION);
+            assertThat(own).isEmpty();
+            assertThat(streamOf(readInbox(agentActorId, ""), InboxItemDTO.STREAM_COMMENT))
+                    .as("adding a stream must not change what the existing streams return")
+                    .isNotEmpty();
+        }
+
+        @Test
+        @DisplayName("a cursor written before this stream existed is still accepted, and the new one carries six positions")
+        void oldCursorStillWorks() throws Exception {
+            escalateTo(strangerActorId);
+            Long itemId = createItem("WI246 cursor", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_QUESTION,
+                    "Expired and waiting",
+                    questionPayload(LocalDate.now(ZoneOffset.UTC).minusDays(1).toString()));
+
+            // A cursor exactly as this service emitted it before WIKI4AI-246: five positions,
+            // no 'escalation'. WIKI4AI-230 established the rule for the fifth position and
+            // this is the same promise to the same kind of reader — an agent mid-pagination
+            // did nothing wrong by holding a cursor.
+            String fivePositions = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    "item:0,comment:0,mention:0,released:0,events:0".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+            authenticate(STRANGER, strangerActorId);
+            JsonNode page = readInbox(strangerActorId, "?cursor=" + fivePositions);
+            assertThat(bodiesOf(streamOf(page, InboxItemDTO.STREAM_ESCALATION)))
+                    .as("a missing position means 0: the stream is re-read from its start,"
+                            + " late but never lost")
+                    .containsExactly("Expired and waiting");
+
+            String emitted = new String(java.util.Base64.getUrlDecoder().decode(
+                    page.get("nextCursor").asText()), java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(emitted)
+                    .as("what this service emits always carries every position, so the next"
+                            + " read resumes instead of repeating")
+                    .contains("escalation:");
+        }
+
+        /**
+         * WIKI4AI-245 read against WIKI4AI-246: the hygiene keys are keys of a comment
+         * payload, and an escalation row is a comment row. A key that hides a comment
+         * cannot go inert at the edge of a newer stream, or the same expired statement is
+         * shown to one reader and hidden from another depending on which stream carried it.
+         */
+        @Test
+        @DisplayName("an escalation whose expires_at passed is hidden, and the page counts it")
+        void expiredEscalationIsHiddenAndCounted() throws Exception {
+            escalateTo(strangerActorId);
+            Long itemId = createItem("WI246 hygiene expired", publicProjectId);
+            Map<String, Object> payload =
+                    questionPayload(LocalDate.now(ZoneOffset.UTC).minusDays(2).toString());
+            payload.put(WorkItemCommentContract.EXPIRES_AT_FIELD,
+                    java.time.Instant.now().minusSeconds(3600).toString());
+            postComment(itemId, WorkItemCommentContract.KIND_QUESTION,
+                    "Asked, overdue, and no longer worth asking", payload);
+
+            authenticate(STRANGER, strangerActorId);
+            JsonNode page = readInbox(strangerActorId, "");
+
+            assertThat(streamOf(page, InboxItemDTO.STREAM_ESCALATION))
+                    .as("the deadline made it an escalation; the expiry says nobody should"
+                            + " be asked to answer it any more")
+                    .isEmpty();
+            assertThat(page.get("expiredCount").asInt())
+                    .as("this row WAS a candidate for the page, so hiding it is reported —"
+                            + " in the same tally the comment and mention streams feed")
+                    .isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("a newer comment that supersedes the question withdraws its escalation")
+        void supersededEscalationIsHiddenAndCounted() throws Exception {
+            escalateTo(strangerActorId);
+            Long itemId = createItem("WI246 hygiene superseded", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_QUESTION,
+                    "Which field wins when both are set?",
+                    questionPayload(LocalDate.now(ZoneOffset.UTC).minusDays(2).toString()));
+            Long questionId = workItemCommentRepository
+                    .findByWorkItemIdInAndKindOrderByCreatedAtAscIdAsc(
+                            List.of(itemId), WorkItemCommentContract.KIND_QUESTION)
+                    .get(0).getId();
+            postComment(itemId, WorkItemCommentContract.KIND_NOTE,
+                    "Nobody has to decide: the field was removed.",
+                    Map.of(WorkItemCommentContract.SUPERSEDES_LIST_FIELD, List.of(questionId)));
+
+            authenticate(STRANGER, strangerActorId);
+            JsonNode page = readInbox(strangerActorId, "");
+
+            assertThat(streamOf(page, InboxItemDTO.STREAM_ESCALATION))
+                    .as("the question was replaced by a newer statement about the same item;"
+                            + " escalating a question that no longer needs an answer is noise")
+                    .isEmpty();
+            assertThat(page.get("supersededCount").asInt()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("an escalated question ranks with the questions: directive, then question, then the rest")
+        void escalatedQuestionRanksWithQuestions() throws Exception {
+            escalateTo(strangerActorId);
+            Long asked = createItem("WI246 hygiene order asked", publicProjectId);
+            postComment(asked, WorkItemCommentContract.KIND_QUESTION, "Which option wins?",
+                    questionPayload(LocalDate.now(ZoneOffset.UTC).minusDays(1).toString()));
+
+            authenticate(STRANGER, strangerActorId);
+            Long held = createClaimedItem("WI246 hygiene order held", publicProjectId);
+            postComment(held, WorkItemCommentContract.KIND_NOTE, "New plan: option B",
+                    Map.of(WorkItemCommentContract.RESETS_QUEUE_FIELD, true));
+            postComment(held, WorkItemCommentContract.KIND_NOTE, "Carry on with A", null);
+
+            JsonNode page = readInbox(strangerActorId, "");
+            List<String> order = new ArrayList<>();
+            page.get("items").forEach(node -> order.add(node.get("stream").asText() + " "
+                    + node.path("body").asText(node.path("kind").asText())));
+
+            // The directive opens the page, the overdue question is next, and the ordinary
+            // rows keep the chronological order of WIKI4AI-152 inside their group. The
+            // grouping is a property of this list only: the cursor of every stream still
+            // advanced over the rows scanned, which the cursor tests of WIKI4AI-152 guard.
+            assertThat(order).containsExactly(
+                    "comment New plan: option B",
+                    "escalation Which option wins?",
+                    "item claimed",
+                    "comment Carry on with A");
+        }
+
+        /** The policy row that makes {@code actorId} the escalation actor of the public project. */
+        private void escalateTo(Long actorId) {
+            projectEscalationPolicyRepository.save(ProjectEscalationPolicy.builder()
+                    .projectId(publicProjectId)
+                    .directorActorId(actorId)
+                    .reservedCategories(ProjectEscalationPolicy.EMPTY_CATEGORIES)
+                    .mandate("decides what the card cannot")
+                    .build());
+        }
+
+        /**
+         * A question payload the contract accepts: blocking, deadline and the fallback are
+         * required (WIKI4AI-246), so every question in these tests carries all three and only
+         * the deadline varies.
+         */
+        private Map<String, Object> questionPayload(String deadline) {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put(WorkItemCommentContract.QUESTION_BLOCKING_FIELD, true);
+            payload.put(WorkItemCommentContract.QUESTION_DEADLINE_FIELD, deadline);
+            payload.put(WorkItemCommentContract.QUESTION_DEFAULT_FIELD, "take the recommended option");
+            return payload;
+        }
+    }
+
+    /**
+     * WIKI4AI-238: the same escalation stream now carries undecided approval requests.
+     *
+     * <p>The incident the card names is a manager that stood 68 minutes on a permission
+     * request nobody saw. A {@code question} waits behind its deadline by design (WIKI4AI-246);
+     * an {@code approval_request} has no deadline — the agent is blocked the moment it asks —
+     * so the request reaches the escalation actor the project's policy names at once, and a
+     * decision through the 240 door closes it. The answer travels back to the asking agent
+     * through the existing comment stream: no new read, no new kind.
+     *
+     * <p>The escalation actor here is a <b>human</b> actor — the realistic director — which
+     * also lets the decision be posted by the same actor the stream exists for.
+     */
+    @Nested
+    @DisplayName("WIKI4AI-238: an undecided approval_request finds the escalation actor at once")
+    class PendingApprovals {
+
+        @Test
+        @DisplayName("a pending approval_request arrives in the escalation actor's inbox with no deadline to wait for")
+        void pendingApprovalReachesTheEscalationActorAtOnce() throws Exception {
+            Long humanId = escalateToHuman();
+            Long itemId = createItem("WI238 enable kvm", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_APPROVAL_REQUEST,
+                    "Enable /dev/kvm on the .219 runner", approvalPayload());
+
+            authenticate(STRANGER, humanId);
+            JsonNode page = readInbox(humanId, "");
+            List<JsonNode> escalated = streamOf(page, InboxItemDTO.STREAM_ESCALATION);
+
+            assertThat(bodiesOf(escalated))
+                    .as("the card's acceptance: within a minute of asking, the request sits "
+                            + "with the actor the policy named — no deadline gates it")
+                    .containsExactly("Enable /dev/kvm on the .219 runner");
+            JsonNode row = escalated.get(0);
+            assertThat(row.get("kind").asText())
+                    .isEqualTo(WorkItemCommentContract.KIND_APPROVAL_REQUEST);
+            assertThat(row.get("workItemId").asLong()).isEqualTo(itemId);
+            assertThat(row.get("title").asText())
+                    .as("the decider has to know which item to answer on")
+                    .isEqualTo("WI238 enable kvm");
+            assertThat(row.get("payload").get("host").asText()).isEqualTo("alpha2");
+            assertThat(row.get("payload").get("command").asText())
+                    .as("the six contract fields travel with the row — the decision is made "
+                            + "from the record alone, exactly as WIKI4AI-240 promised")
+                    .isEqualTo("modprobe kvm");
+            String emitted = new String(java.util.Base64.getUrlDecoder().decode(
+                    page.get("nextCursor").asText()), java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(emitted)
+                    .as("the escalation position advanced over the scanned row")
+                    .contains("escalation:");
+        }
+
+        @Test
+        @DisplayName("the decision closes the escalation and reaches the asking agent through the comment stream")
+        void decisionClosesTheEscalationAndAnswersTheSession() throws Exception {
+            Long humanId = escalateToHuman();
+            Long itemId = createItem("WI238 decided", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_APPROVAL_REQUEST,
+                    "Restart the docker daemon", approvalPayload());
+            Long requestId = workItemCommentRepository
+                    .findByWorkItemIdInAndKindOrderByCreatedAtAscIdAsc(
+                            List.of(itemId), WorkItemCommentContract.KIND_APPROVAL_REQUEST)
+                    .get(0).getId();
+
+            authenticate(STRANGER, humanId);
+            mockMvc.perform(post("/api/v1/work-items/" + itemId + "/approvals/" + requestId + "/decision")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"decision\": \"approve\", \"reason\": \"runner needs kvm\"}"))
+                    .andExpect(status().isOk());
+
+            assertThat(streamOf(readInbox(humanId, ""), InboxItemDTO.STREAM_ESCALATION))
+                    .as("a decided request is nobody's open escalation anymore")
+                    .isEmpty();
+
+            // The asking agent (the item's creator) reads the answer back through the
+            // existing comment stream — the card's "odpoveď ide späť do relácie", with no
+            // new read path and no push.
+            authenticate(OWNER, agentActorId);
+            List<JsonNode> mine = streamOf(readInbox(agentActorId, ""), InboxItemDTO.STREAM_COMMENT);
+            assertThat(bodiesOf(mine))
+                    .as("the decision comment reaches the session that asked")
+                    .anyMatch(body -> body.contains("approved"));
+        }
+
+        @Test
+        @DisplayName("a question with a future deadline still escalates only after it, while the approval escalates now")
+        void questionRuleIsUntouchedBesideTheApproval() throws Exception {
+            Long humanId = escalateToHuman();
+            Long itemId = createItem("WI238 both kinds", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_QUESTION,
+                    "Answer me next week, please",
+                    questionPayloadOf(LocalDate.now(ZoneOffset.UTC).plusDays(3).toString()));
+            postComment(itemId, WorkItemCommentContract.KIND_APPROVAL_REQUEST,
+                    "Open port 8086 on the runner", approvalPayload());
+
+            authenticate(STRANGER, humanId);
+            List<JsonNode> escalated = streamOf(readInbox(humanId, ""), InboxItemDTO.STREAM_ESCALATION);
+
+            assertThat(bodiesOf(escalated))
+                    .as("WIKI4AI-246's deadline rule is regression-frozen: the future question"
+                            + " waits, the approval does not")
+                    .containsExactly("Open port 8086 on the runner");
+            assertThat(escalated.get(0).get("kind").asText())
+                    .isEqualTo(WorkItemCommentContract.KIND_APPROVAL_REQUEST);
+        }
+
+        @Test
+        @DisplayName("an actor no policy names sees no approval rows")
+        void approvalWithoutPolicyNamesNobody() throws Exception {
+            Long itemId = createItem("WI238 unowned", publicProjectId);
+            postComment(itemId, WorkItemCommentContract.KIND_APPROVAL_REQUEST,
+                    "Anything at all", approvalPayload());
+
+            authenticate(STRANGER, strangerActorId);
+            assertThat(streamOf(readInbox(strangerActorId, ""), InboxItemDTO.STREAM_ESCALATION))
+                    .as("routing is the escalation policy's decision, not a broadcast")
+                    .isEmpty();
+        }
+
+        /** A human actor, member of the public project, named by its escalation policy. */
+        private Long escalateToHuman() {
+            Actor human = new Actor();
+            human.setHandle("w238-director");
+            human.setKind(Actor.KIND_HUMAN);
+            human.setStatus(Actor.STATUS_ACTIVE);
+            human.setOwnerUserId(userIdOf(STRANGER));
+            Long humanId = actorRepository.save(human).getId();
+            addProjectActor(publicProjectId, humanId, ProjectActor.ROLE_WORKER);
+            projectEscalationPolicyRepository.save(ProjectEscalationPolicy.builder()
+                    .projectId(publicProjectId)
+                    .directorActorId(humanId)
+                    .reservedCategories(ProjectEscalationPolicy.EMPTY_CATEGORIES)
+                    .mandate("decides host changes")
+                    .build());
+            return humanId;
+        }
+
+        /** The six required fields of WIKI4AI-240; the contract refuses anything less. */
+        private Map<String, Object> approvalPayload() {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("host", "alpha2");
+            payload.put("command", "modprobe kvm");
+            payload.put("reason", "the runner cannot start VMs without it");
+            payload.put("risk", "low: module load only");
+            payload.put("rollback", "rmmod kvm");
+            payload.put("verification", "ls /dev/kvm exists");
+            return payload;
+        }
+
+        /** Same payload shape as the 246 class builds; duplicated rather than shared across nested scopes. */
+        private Map<String, Object> questionPayloadOf(String deadline) {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put(WorkItemCommentContract.QUESTION_BLOCKING_FIELD, true);
+            payload.put(WorkItemCommentContract.QUESTION_DEADLINE_FIELD, deadline);
+            payload.put(WorkItemCommentContract.QUESTION_DEFAULT_FIELD, "take the recommended option");
+            return payload;
+        }
+    }
+
+    /**
+     * WIKI4AI-238 part 2 (D-100): the undecided approval also becomes the project
+     * OWNER's problem once its escalation deadline passed — and only that.
+     *
+     * <p>The ruling the card was waiting for: {@code deadline} is an optional key of
+     * the {@code approval_request} payload (same key as {@code question}), and an
+     * elapsed deadline changes <b>who is told, never what is true</b>. No auto-resolve:
+     * the decision door stays the human one of WIKI4AI-240, the work item's status and
+     * every comment byte are untouched by a deadline passing. The telling travels
+     * through the sixth (escalation) stream — same stream, same shape, same cursor —
+     * and because the stream is derived and the cursor advances over scanned rows,
+     * N polls produce exactly one escalation entry, never a pile.
+     *
+     * <p>The fixtures: the public project is owned by {@code OWNER}; its policy names a
+     * human director (the !88 behavior, asserted unchanged); a second human actor
+     * belongs to {@code OWNER} and is the owner's human — the reader this stage exists
+     * for. The asking agent is unchanged from the 240 fixtures.
+     */
+    @Nested
+    @DisplayName("WIKI4AI-238 part 2: an undecided approval reaches the owner after its deadline — and nothing else")
+    class OwnerEscalationAfterDeadline {
+
+        private Long directorId;
+        private Long ownerHumanId;
+
+        @BeforeEach
+        void wireEscalation() {
+            // The director: a human actor of STRANGER, member of the project, named by
+            // the policy — exactly the !88 fixture, so "director sees it at once" is
+            // asserted against the same shape that shipped, not a new one.
+            directorId = actorRepository.save(humanActor("wi238b-director", STRANGER)).getId();
+            addProjectActor(publicProjectId, directorId, ProjectActor.ROLE_WORKER);
+            // The owner's human: the project's owner is OWNER (createProject above), so
+            // the human actor owned by OWNER is the one this stage must reach.
+            ownerHumanId = actorRepository.save(humanActor("wi238b-owner-human", OWNER)).getId();
+            projectEscalationPolicyRepository.save(ProjectEscalationPolicy.builder()
+                    .projectId(publicProjectId)
+                    .directorActorId(directorId)
+                    .reservedCategories(ProjectEscalationPolicy.EMPTY_CATEGORIES)
+                    .mandate("decides host changes")
+                    .build());
+        }
+
+        private Actor humanActor(String handle, String ownerUsername) {
+            Actor actor = new Actor();
+            actor.setHandle(handle);
+            actor.setKind(Actor.KIND_HUMAN);
+            actor.setStatus(Actor.STATUS_ACTIVE);
+            actor.setOwnerUserId(userIdOf(ownerUsername));
+            return actor;
+        }
+
+        @Test
+        @DisplayName("no deadline written: director sees the request at once, owner sees nothing yet (default budget)")
+        void withoutDeadlineBehaviorIsExactlyWhatShipped() throws Exception {
+            Long item = createItem("WI238b no deadline", publicProjectId);
+            Long request = postCommentReturnId(item, approvalPayloadOf("modprobe kvm"));
+
+            authenticate(STRANGER, directorId);
+            JsonNode directorPage = readInbox(directorId, "");
+            assertThat(bodiesOf(streamOf(directorPage, "escalation")))
+                    .as("!88 unchanged: the director is named the moment the agent asks")
+                    .containsExactly("modprobe kvm");
+
+            authenticate(OWNER, ownerHumanId);
+            JsonNode ownerPage = readInbox(ownerHumanId, "");
+            assertThat(streamOf(ownerPage, "escalation"))
+                    .as("the default budget (30 min) has not run out — the owner is not told yet")
+                    .isEmpty();
+        }
+
+        @Test
+        @DisplayName("explicit deadline passed: the owner's inbox carries EXACTLY ONE entry for this approval across N polls")
+        void elapsedDeadlineEscalatesToTheOwnerOnceAcrossManyPolls() throws Exception {
+            Long item = createItem("WI238b past deadline", publicProjectId);
+            Map<String, Object> payload = approvalPayloadOf("mount -o remount /data");
+            payload.put(WorkItemCommentContract.QUESTION_DEADLINE_FIELD,
+                    java.time.Instant.now().minus(1, java.time.temporal.ChronoUnit.HOURS).toString());
+            Long request = postCommentReturnId(item, payload);
+
+            authenticate(OWNER, ownerHumanId);
+            JsonNode first = readInbox(ownerHumanId, "");
+            List<JsonNode> escalations = streamOf(first, "escalation");
+            assertThat(escalations)
+                    .as("the passed deadline makes this the owner's problem too")
+                    .hasSize(1);
+            JsonNode entry = escalations.get(0);
+            assertThat(entry.get("id").asLong())
+                    .as("the entry references the specific approval — it IS that comment row")
+                    .isEqualTo(request);
+            assertThat(entry.get("kind").asText()).isEqualTo("approval_request");
+            assertThat(entry.get("workItemId").asLong()).isEqualTo(item);
+            assertThat(entry.get("payload").get("reason").asText())
+                    .as("the reason the owner reads is the reason the agent wrote")
+                    .isEqualTo("the runner cannot start VMs without it");
+
+            // Idempotence, the 239 "once per episode" shape: the stream is derived and
+            // the cursor advanced over the scanned row, so every later poll sees the
+            // same position and the escalation cannot pile up. Three more polls, zero
+            // further escalation entries.
+            String cursor = first.get("nextCursor").asText();
+            for (int poll = 2; poll <= 4; poll++) {
+                JsonNode later = readInbox(ownerHumanId, "?cursor=" + cursor);
+                assertThat(streamOf(later, "escalation"))
+                        .as("poll %d must not repeat an escalation the cursor already passed", poll)
+                        .isEmpty();
+            }
+        }
+
+        @Test
+        @DisplayName("a passed deadline changes NOTHING but who is told: status and comments byte-identical")
+        void elapsedDeadlineNeverDecidesAndNeverRewrites() throws Exception {
+            Long item = createItem("WI238b no auto-resolve", publicProjectId);
+            Map<String, Object> payload = approvalPayloadOf("systemctl restart docker");
+            payload.put(WorkItemCommentContract.QUESTION_DEADLINE_FIELD,
+                    java.time.Instant.now().minus(2, java.time.temporal.ChronoUnit.HOURS).toString());
+            Long request = postCommentReturnId(item, payload);
+
+            String statusBefore = mockMvc.perform(get("/api/v1/work-items/" + item))
+                    .andReturn().getResponse().getContentAsString();
+            String commentsBefore = mockMvc.perform(get("/api/v1/work-items/" + item + "/comments"))
+                    .andReturn().getResponse().getContentAsString();
+
+            authenticate(OWNER, ownerHumanId);
+            readInbox(ownerHumanId, ""); // the escalation fires
+
+            String statusAfter = mockMvc.perform(get("/api/v1/work-items/" + item))
+                    .andReturn().getResponse().getContentAsString();
+            String commentsAfter = mockMvc.perform(get("/api/v1/work-items/" + item + "/comments"))
+                    .andReturn().getResponse().getContentAsString();
+
+            assertThat(statusAfter).isEqualTo(statusBefore);
+            assertThat(commentsAfter).isEqualTo(commentsBefore);
+            // And the request is still pending — an elapsed deadline flagged it, it did
+            // not decide it. D-100 in one assertion.
+            JsonNode approvalRow = objectMapper.readTree(commentsAfter);
+            assertThat(approvalRow.toString())
+                    .as("still pending after the deadline passed — no auto-resolve, ever")
+                    .contains("\"approvalStatus\":\"pending\"");
+        }
+
+        @Test
+        @DisplayName("per-project budget N is respected; a project without one waits the configured default")
+        void budgetIsPerProjectAndTheDefaultIsSafe() throws Exception {
+            projectEscalationPolicyRepository.save(ProjectEscalationPolicy.builder()
+                    .projectId(publicProjectId)
+                    .directorActorId(directorId)
+                    .reservedCategories(ProjectEscalationPolicy.EMPTY_CATEGORIES)
+                    .approvalEscalationMinutes(1)
+                    .build());
+
+            Long fastItem = createItem("WI238b budget 1 minute", publicProjectId);
+            Long fastRequest = postCommentReturnId(fastItem, approvalPayloadOf("apt-get install qemu"));
+            // Age the request past the project's 1-minute budget. created_at is written
+            // by @PrePersist; the test moves it the way time would have.
+            jdbcTemplate.update("UPDATE work_item_comments SET created_at = ? WHERE id = ?",
+                    java.sql.Timestamp.from(java.time.Instant.now()
+                            .minus(5, java.time.temporal.ChronoUnit.MINUTES)),
+                    fastRequest);
+
+            // A second project owned by the same user, no policy row: the configured
+            // default (30 min) decides, and a request written now has not waited that.
+            Long defaultProjectId = createProject("WI238b Default Budget", Project.VISIBILITY_PUBLIC, OWNER);
+            Long slowItem = createItem("WI238b default budget", defaultProjectId);
+            postCommentReturnId(slowItem, approvalPayloadOf("reboot -h now"));
+
+            authenticate(OWNER, ownerHumanId);
+            JsonNode ownerPage = readInbox(ownerHumanId, "");
+            List<String> escalated = bodiesOf(streamOf(ownerPage, "escalation"));
+            assertThat(escalated)
+                    .as("the 1-minute project escalated; the default-budget project has not waited 30 minutes")
+                    .containsExactly("apt-get install qemu");
+        }
+
+        /** The six required fields of WIKI4AI-240; the command varies so bodies can tell requests apart. */
+        private Map<String, Object> approvalPayloadOf(String command) {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("host", "alpha2");
+            payload.put("command", command);
+            payload.put("reason", "the runner cannot start VMs without it");
+            payload.put("risk", "low: module load only");
+            payload.put("rollback", "rmmod kvm");
+            payload.put("verification", "ls /dev/kvm exists");
+            return payload;
+        }
+
+        /** postComment through the API, body = command so escalation bodies name the request. */
+        private Long postCommentReturnId(Long itemId, Map<String, Object> payload) throws Exception {
+            String json = mockMvc.perform(org.springframework.test.web.servlet.request
+                            .MockMvcRequestBuilders.post("/api/v1/work-items/" + itemId + "/comments")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "kind", WorkItemCommentContract.KIND_APPROVAL_REQUEST,
+                                    "body", String.valueOf(payload.get("command")),
+                                    "payload", payload))))
+                    .andReturn().getResponse().getContentAsString();
+            return objectMapper.readTree(json).get("id").asLong();
         }
     }
 }

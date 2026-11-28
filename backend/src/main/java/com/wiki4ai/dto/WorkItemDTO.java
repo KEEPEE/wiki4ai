@@ -10,6 +10,10 @@ import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import com.wiki4ai.util.Times;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+
 
 /**
  * Data Transfer Object for a WorkItem (WIKI4AI-140). Response payload of
@@ -43,6 +47,23 @@ public class WorkItemDTO {
 
     /** Labels as a list; the DB stores them as TEXT and the service encodes them. */
     private List<String> labels;
+
+    /**
+     * WIKI4AI-220: declared touches — globs of files and {@code branch:<name>}
+     * entries. The DB stores them comma-encoded like labels; an item that declared
+     * nothing reads back as an empty list, exactly like labels.
+     */
+    private List<String> touches;
+
+    /**
+     * WIKI4AI-220: set only by the request that ran the overlap check (claim, or an
+     * update that touched {@code touches} or moved the item to 'running'). Each
+     * entry names the active item and the entries that matched. Absent — not an
+     * empty array — when no check ran or nothing overlapped: a read of an item is
+     * not a re-audit, and the field must not suggest it is.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<String> overlapWarnings;
 
     private Long parentId;
 
@@ -90,4 +111,41 @@ public class WorkItemDTO {
 
     /** Optimistic locking version; clients may rely on it to detect a concurrent write. */
     private Integer version;
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code leaseExpiresAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @Schema(accessMode = Schema.AccessMode.READ_ONLY, description = "leaseExpiresAt ako ISO 8601 s 'Z' (UTC), WIKI4AI-221")
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getLeaseExpiresAtUtc() {
+        return Times.utc(this.leaseExpiresAt);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code createdAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @Schema(accessMode = Schema.AccessMode.READ_ONLY, description = "createdAt ako ISO 8601 s 'Z' (UTC), WIKI4AI-221")
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getCreatedAtUtc() {
+        return Times.utc(this.createdAt);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code updatedAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @Schema(accessMode = Schema.AccessMode.READ_ONLY, description = "updatedAt ako ISO 8601 s 'Z' (UTC), WIKI4AI-221")
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getUpdatedAtUtc() {
+        return Times.utc(this.updatedAt);
+    }
+
 }

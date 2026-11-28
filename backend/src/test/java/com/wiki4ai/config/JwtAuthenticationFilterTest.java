@@ -1146,4 +1146,231 @@ class JwtAuthenticationFilterTest {
             assertEquals(1, deprecationWarnings().size());
         }
     }
+
+    /**
+     * WIKI4AI-253 — the transition gate for a named API token with no {@code exp}.
+     * <p>
+     * These run against a REAL {@link JwtUtil}, because the whole point of the gate is
+     * the interaction between a real expiry-less token and the token table: a mocked
+     * parse would test the mock. {@link ApiTokenService} stays mocked — the database
+     * half (registered / revoked / unknown rows) is covered by
+     * {@code ApiTokenServiceTest}; here the filter's decision and its status codes are
+     * what is under test.
+     * <p>
+     * The three sentences the story is named by, each as its own test:
+     * a registered infinite token is accepted (200), a revoked one is refused (401),
+     * and an infinite token with no row behind it is refused (401).
+     */
+    @Nested
+    @DisplayName("WIKI4AI-253: a token with no exp authenticates only with a live api_tokens row")
+    class RegisteredTokenWithoutExpiryGate {
+
+        /** Test-only signing key: a demo value, long enough for HMAC-SHA256. */
+        private static final String DEMO_SECRET = "demo-legacy-token-transition-secret-0123456789ab";
+        private static final String OWNER = "legacy_owner";
+        private static final String TOKEN_NAME = "Agent";
+
+        private JwtUtil realJwtUtil;
+        private ApiTokenService apiTokenService;
+        private JwtAuthenticationFilter gateFilter;
+        private String infiniteToken;
+        private String expiringToken;
+
+        @BeforeEach
+        void buildGateWithRealJwt() {
+            realJwtUtil = new JwtUtil(DEMO_SECRET, 3_600_000L, 86_400_000L);
+            apiTokenService = mock(ApiTokenService.class);
+            gateFilter = new JwtAuthenticationFilter(realJwtUtil, apiTokenService);
+            JwtAuthenticationFilter.clearLegacyDeprecationLog();
+
+            // Exactly what generateNamedApiToken minted for a named token with no
+            // expiry: sub, iat, type=ACCESS — and no exp claim at all.
+            infiniteToken = realJwtUtil.generateInfiniteToken(OWNER);
+            expiringToken = realJwtUtil.generateToken(OWNER, JwtUtil.ACCESS_TYPE, Map.of(),
+                    new Date(System.currentTimeMillis() + 600_000L));
+        }
+
+        @AfterEach
+        void clearGateLog() {
+            JwtAuthenticationFilter.clearLegacyDeprecationLog();
+        }
+
+        private void stubRegistration(Optional<ApiTokenService.LegacyTokenRegistration> registration) {
+            when(apiTokenService.findRegisteredLegacyToken(anyString(), anyString()))
+                    .thenReturn(registration);
+        }
+
+        private ApiTokenService.LegacyTokenRegistration liveRegistration() {
+            return new ApiTokenService.LegacyTokenRegistration(16L, TOKEN_NAME, OWNER);
+        }
+
+        private MockHttpServletResponse runGate(String token, MockFilterChain chain) throws Exception {
+            MockHttpServletRequest gateRequest = new MockHttpServletRequest();
+            MockHttpServletResponse gateResponse = new MockHttpServletResponse();
+            gateRequest.addHeader("Authorization", "Bearer " + token);
+            gateFilter.doFilterInternal(gateRequest, gateResponse, chain);
+            return gateResponse;
+        }
+
+        @Test
+        @DisplayName("registrovaný infinite JWT → 200")
+        void registeredInfiniteToken_authenticates() throws Exception {
+            stubRegistration(Optional.of(liveRegistration()));
+
+            MockFilterChain chain = new MockFilterChain();
+            MockHttpServletResponse gateResponse = runGate(infiniteToken, chain);
+
+            assertEquals(HttpServletResponse.SC_OK, gateResponse.getStatus());
+            assertNotNull(chain.getRequest(), "the filter chain must continue for a registered token");
+
+            Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+            assertNotNull(authentication, "the request must be authenticated");
+            assertEquals(OWNER, authentication.getName());
+            assertEquals(List.of("ROLE_USER"), authentication.getAuthorities().stream()
+                    .map(GrantedAuthority::getAuthority)
+                    .collect(Collectors.toList()),
+                    "the gate changes who gets in, not what a legacy token may do");
+            assertNull(authentication.getDetails(),
+                    "a legacy JWT still carries no API token details — it is not a w4a_ caller");
+        }
+
+        @Test
+        @DisplayName("revokovaný infinite JWT → 401")
+        void revokedInfiniteToken_isRefused() throws Exception {
+            // ApiTokenService.findRegisteredLegacyToken returns empty for a revoked row
+            // (asserted in ApiTokenServiceTest); the filter must then refuse.
+            stubRegistration(Optional.empty());
+
+            MockFilterChain chain = new MockFilterChain();
+            MockHttpServletResponse gateResponse = runGate(infiniteToken, chain);
+
+            assertEquals(HttpServletResponse.SC_UNAUTHORIZED, gateResponse.getStatus());
+            assertNull(chain.getRequest(), "a revoked token must not reach the servlet");
+            assertNull(SecurityContextHolder.getContext().getAuthentication());
+        }
+
+        @Test
+        @DisplayName("neregistrovaný JWT bez exp → 401")
+        void unregisteredInfiniteToken_isRefused() throws Exception {
+            stubRegistration(Optional.empty());
+
+            MockFilterChain chain = new MockFilterChain();
+            MockHttpServletResponse gateResponse = runGate(infiniteToken, chain);
+
+            assertEquals(HttpServletResponse.SC_UNAUTHORIZED, gateResponse.getStatus());
+            assertNull(chain.getRequest());
+            assertNull(SecurityContextHolder.getContext().getAuthentication());
+        }
+
+        @Test
+        @DisplayName("a service failure is a 401, never a 500 and never a pass")
+        void lookupFailure_failsClosed() throws Exception {
+            when(apiTokenService.findRegisteredLegacyToken(anyString(), anyString()))
+                    .thenThrow(new IllegalStateException("database is down"));
+
+            MockFilterChain chain = new MockFilterChain();
+            MockHttpServletResponse gateResponse = runGate(infiniteToken, chain);
+
+            assertEquals(HttpServletResponse.SC_UNAUTHORIZED, gateResponse.getStatus());
+            assertNull(chain.getRequest());
+        }
+
+        @Test
+        @DisplayName("a filter built without the token service cannot vouch for anything → 401")
+        void noTokenService_refuses() throws Exception {
+            JwtAuthenticationFilter withoutService = new JwtAuthenticationFilter(realJwtUtil);
+
+            MockHttpServletRequest gateRequest = new MockHttpServletRequest();
+            MockHttpServletResponse gateResponse = new MockHttpServletResponse();
+            MockFilterChain chain = new MockFilterChain();
+            gateRequest.addHeader("Authorization", "Bearer " + infiniteToken);
+
+            withoutService.doFilterInternal(gateRequest, gateResponse, chain);
+
+            assertEquals(HttpServletResponse.SC_UNAUTHORIZED, gateResponse.getStatus());
+            assertNull(chain.getRequest());
+        }
+
+        @Test
+        @DisplayName("an infinite token signed by someone else never reaches the table")
+        void foreignSignature_isRefusedWithoutLookingItUp() throws Exception {
+            String forged = new JwtUtil("demo-a-different-signing-key-0123456789abcdef",
+                    3_600_000L, 86_400_000L).generateInfiniteToken(OWNER);
+            stubRegistration(Optional.of(liveRegistration()));
+
+            MockFilterChain chain = new MockFilterChain();
+            MockHttpServletResponse gateResponse = runGate(forged, chain);
+
+            assertEquals(HttpServletResponse.SC_UNAUTHORIZED, gateResponse.getStatus());
+            assertNull(chain.getRequest());
+            verifyNoInteractions(apiTokenService);
+        }
+
+        @Test
+        @DisplayName("JWT s exp sa správa presne ako doteraz — brána sa vôbec nezapne")
+        void tokenWithExpiry_isUnaffected() throws Exception {
+            stubRegistration(Optional.of(liveRegistration()));
+
+            MockFilterChain chain = new MockFilterChain();
+            MockHttpServletResponse gateResponse = runGate(expiringToken, chain);
+
+            assertEquals(HttpServletResponse.SC_OK, gateResponse.getStatus());
+            assertNotNull(chain.getRequest());
+            assertEquals(OWNER, SecurityContextHolder.getContext().getAuthentication().getName());
+            // The strict parse already answered this token; the gate is not consulted.
+            verifyNoInteractions(apiTokenService);
+        }
+
+        @Test
+        @DisplayName("an expired token is still refused even though the gate tolerates a missing exp")
+        void expiredToken_isStillRefused() throws Exception {
+            String expired = realJwtUtil.generateToken(OWNER, JwtUtil.ACCESS_TYPE, Map.of(),
+                    new Date(System.currentTimeMillis() - 60_000L));
+            stubRegistration(Optional.of(liveRegistration()));
+
+            MockFilterChain chain = new MockFilterChain();
+            MockHttpServletResponse gateResponse = runGate(expired, chain);
+
+            assertEquals(HttpServletResponse.SC_UNAUTHORIZED, gateResponse.getStatus());
+            assertNull(chain.getRequest());
+        }
+
+        @Test
+        @DisplayName("the WARN names the token, never its value, hash or signature")
+        void warningNamesTheTokenAndLeaksNothing() throws Exception {
+            stubRegistration(Optional.of(liveRegistration()));
+
+            Logger gateLogger = (Logger) LoggerFactory.getLogger(JwtAuthenticationFilter.class);
+            Level previousLevel = gateLogger.getLevel();
+            boolean previousAdditive = gateLogger.isAdditive();
+            gateLogger.setLevel(Level.WARN);
+            gateLogger.setAdditive(false);
+            ListAppender<ILoggingEvent> gateAppender = new ListAppender<>();
+            gateAppender.start();
+            gateLogger.addAppender(gateAppender);
+            try {
+                runGate(infiniteToken, new MockFilterChain());
+            } finally {
+                gateLogger.detachAppender(gateAppender);
+                gateLogger.setLevel(previousLevel);
+                gateLogger.setAdditive(previousAdditive);
+            }
+
+            List<String> warnings = gateAppender.list.stream()
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .collect(Collectors.toList());
+
+            assertTrue(warnings.stream().anyMatch(message -> message.contains("'" + TOKEN_NAME + "'")
+                            && message.contains(OWNER)),
+                    "the warning must name the registered token and its account: " + warnings);
+            for (String message : warnings) {
+                assertFalse(message.contains(infiniteToken),
+                        "the token value must never be logged: " + message);
+                assertFalse(message.contains(ApiTokenService.sha256Hex(infiniteToken)),
+                        "the token hash must never be logged: " + message);
+                assertFalse(message.contains(infiniteToken.substring(infiniteToken.lastIndexOf('.') + 1)),
+                        "the signature must never be logged: " + message);
+            }
+        }
+    }
 }

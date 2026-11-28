@@ -92,7 +92,7 @@ services:
 
 `<IMAGE_TAG>` is conventionally a git short SHA (immutable) plus a moving `latest` pointer. Two conventions to keep in mind when adapting the compose file:
 
-- The **mcp** image's default command targets a backend service named `wiki4ai-backend`. If your compose names the service `backend` (as the repo's local compose does), override the command: `command: ["python", "mcp_server.py", "--base-url=http://backend:8080/api", "--transport=sse", "--port=8095"]`.
+- The **mcp** image's default command targets a backend service named `wiki4ai-backend`. If your compose names the service `backend` (as the repo's local compose does), override the command: `command: ["python", "mcp_server.py", "--base-url=http://backend:8080/api", "--transport=both", "--port=8095"]`.
 - **kroki** and **db** are public images (`yuzutech/kroki:0.32.1`, `pgvector/pgvector:pg16`) — no registry login needed for them.
 
 ### Minimal vs full configuration

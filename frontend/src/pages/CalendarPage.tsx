@@ -1,6 +1,8 @@
 /**
  * WIKI4AI-97: Calendar page — month view with events.
  * WIKI4AI-110: week view (hourly grid) + Mesiac/Týždeň toggle.
+ * WIKI4AI-104: month-view day overflow — "+N more" is a real button that opens
+ * a dialog listing every event of that day (open → edit / delete).
  *
  * Month grid (Monday–Sunday) with prev/next/today navigation, event pills
  * colored by event type (private events carry a lock icon; all-day and
@@ -61,6 +63,21 @@ function monthLabel(year: number, month: number, lang: string): string {
     month: 'long',
     year: 'numeric',
   }).format(new Date(year, month, 1));
+}
+
+/**
+ * Full day label for the day-overflow dialog (WIKI4AI-104), e.g.
+ * "Monday, 12 October 2026" (EN) / "pondelok 12. októbra 2026" (SK). Used both
+ * as the dialog title and in the accessible name of the "+N more" control, so
+ * a screen-reader user hears *which* day the hidden events belong to.
+ */
+function dayLabel(date: Date, lang: string): string {
+  return new Intl.DateTimeFormat(lang === 'sk' ? 'sk' : 'en', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(date);
 }
 
 /** Week range label, e.g. "27. sep – 3. okt 2026" (SK) / "Sep 27 – Oct 3 2026" (EN). */
@@ -186,6 +203,14 @@ const CalendarPage: React.FC = () => {
   const [detailEvent, setDetailEvent] = useState<CalendarEvent | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  /**
+   * WIKI4AI-104: the day whose "+N more" overflow list is open. A month cell
+   * shows at most MAX_PILLS_PER_CELL pills; before this dialog the remaining
+   * events of that day had no UI path at all (not openable, not editable).
+   */
+  const [dayDetail, setDayDetail] = useState<{ iso: string; date: Date } | null>(null);
+  /** Focus target of the day dialog — a dialog the keyboard cannot enter is not a dialog. */
+  const dayDialogRef = useRef<HTMLDivElement>(null);
 
   // ── Data loading ──────────────────────────────────────────────────────────
 
@@ -338,6 +363,37 @@ const CalendarPage: React.FC = () => {
     setDetailError(null);
     setDetailEvent(event);
   };
+
+  /** WIKI4AI-104: "+N more" → dialog listing every event of that day. */
+  const openDayDetail = (date: Date) => setDayDetail({ iso: toISODate(date), date });
+
+  /* ARIA fix (parked finding from !113/!114 work): the calendar cells used to
+     be div[role=button] wrapping real <button> pills — an invalid ARIA
+     structure (nested controls unreachable/double-announced, unpredictable
+     keyboard behaviour; WIKI4AI-104 could only patch the symptom with
+     isCellOwnKeyDown). The cells are plain containers now and every action
+     owns exactly one real control: the day-number button (create), the event
+     pills (detail), "+N more" (day list), "+" in the all-day strip (create). */
+
+  /* WIKI4AI-104: the day dialog is `aria-modal`, so Escape has to dismiss it.
+     When the event detail is stacked on top, Escape closes the top layer first.
+     The create/edit form manages its own dismissal, so it is left untouched. */
+  useEffect(() => {
+    if (!dayDetail) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || formState) return;
+      if (detailEvent) setDetailEvent(null);
+      else setDayDetail(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dayDetail, detailEvent, formState]);
+
+  /* WIKI4AI-104: focus the dialog when it opens — otherwise Tab keeps walking
+     the month grid hidden behind the overlay and the list is unreachable. */
+  useEffect(() => {
+    if (dayDetail) dayDialogRef.current?.focus();
+  }, [dayDetail]);
 
   const startEdit = () => {
     if (!detailEvent) return;
@@ -496,23 +552,42 @@ const CalendarPage: React.FC = () => {
                     isToday ? 'cal-cell-today' : '',
                   ].join(' ')}
                   data-testid={`cal-cell-${iso}`}
-                  onClick={() => openCreateForDay(date)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      openCreateForDay(date);
-                    }
-                  }}
                 >
-                  <span className={`cal-day-number${isToday ? ' cal-day-number-today' : ''}`}>{date.getDate()}</span>
+                  {/* One real button per action: the day number creates an
+                      event on this day; pills and "+N more" stay separate
+                      siblings, never wrapped in a fake button. */}
+                  <button
+                    type="button"
+                    className={`cal-day-number${isToday ? ' cal-day-number-today' : ''}`}
+                    data-testid={`cal-day-create-${iso}`}
+                    aria-label={t('calendar.createOnDayAria', { date: dayLabel(date, i18n.language) })}
+                    onClick={() => openCreateForDay(date)}
+                  >
+                    {date.getDate()}
+                  </button>
                   <div className="cal-cell-events">
                     {dayEvents.slice(0, MAX_PILLS_PER_CELL).map((event) => renderEventPill(event, 'cal-event-pill'))}
                     {dayEvents.length > MAX_PILLS_PER_CELL && (
-                      <span className="cal-more" data-testid={`cal-more-${iso}`}>
+                      /* WIKI4AI-104: this used to be a bare <span> — the cell's
+                         own click handler (create form) swallowed the click, so
+                         the overflow events were unreachable. It is a real
+                         button now: focusable, Enter/Space activatable, and its
+                         accessible name carries the day it belongs to. */
+                      <button
+                        type="button"
+                        className="cal-more"
+                        data-testid={`cal-more-${iso}`}
+                        aria-label={t('calendar.moreEventsAria', {
+                          count: dayEvents.length - MAX_PILLS_PER_CELL,
+                          date: dayLabel(date, i18n.language),
+                        })}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openDayDetail(date);
+                        }}
+                      >
                         {t('calendar.moreEvents', { count: dayEvents.length - MAX_PILLS_PER_CELL })}
-                      </span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -555,17 +630,19 @@ const CalendarPage: React.FC = () => {
                     <div
                       key={iso}
                       className="cal-week-allday-cell"
-                      onClick={() => openCreateForDay(date)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          openCreateForDay(date);
-                        }
-                      }}
                       data-testid={`cal-week-allday-cell-${iso}`}
                     >
+                      {/* Plain container: the "+" button owns the create
+                          action, pills own the detail action. */}
+                      <button
+                        type="button"
+                        className="cal-allday-add"
+                        data-testid={`cal-allday-add-${iso}`}
+                        aria-label={t('calendar.addAllDayAria', { date: dayLabel(date, i18n.language) })}
+                        onClick={() => openCreateForDay(date)}
+                      >
+                        +
+                      </button>
                       {alldayEvents.map((event) => renderEventPill(event, 'cal-week-allday-pill'))}
                     </div>
                   );
@@ -593,20 +670,13 @@ const CalendarPage: React.FC = () => {
                     return (
                       <div key={iso} className={`cal-day-col${isToday ? ' cal-day-col-today' : ''}`} data-testid={`cal-week-day-col-${iso}`}>
                         {Array.from({ length: HOURS_PER_DAY }, (_, h) => (
-                          <div
+                          <button
                             key={h}
+                            type="button"
                             className="cal-hour-cell"
                             style={{ height: HOUR_HEIGHT_PX }}
                             onClick={() => openCreateForSlot(date, h)}
-                            role="button"
-                            tabIndex={0}
                             aria-label={`${iso} ${String(h).padStart(2, '0')}:00`}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                openCreateForSlot(date, h);
-                              }
-                            }}
                             data-testid={`cal-week-hour-cell-${iso}-${h}`}
                           />
                         ))}
@@ -659,6 +729,65 @@ const CalendarPage: React.FC = () => {
                   })}
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Day overflow dialog (WIKI4AI-104): every event of the day, each one
+          opening the detail modal below (edit / delete). Rendered BEFORE the
+          detail modal so the detail stacks on top of it. */}
+      {dayDetail && (
+        <div className="cal-modal-overlay" data-testid="cal-day-list-overlay">
+          <div
+            className="cal-modal cal-day-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cal-day-list-title"
+            tabIndex={-1}
+            ref={dayDialogRef}
+            data-testid="cal-day-list"
+          >
+            <h2 id="cal-day-list-title" data-testid="cal-day-list-title">
+              {t('calendar.dayList.title', { date: dayLabel(dayDetail.date, i18n.language) })}
+            </h2>
+
+            <ul className="cal-day-list" data-testid="cal-day-list-items">
+              {(eventsByDay.get(dayDetail.iso) ?? []).map((event) => (
+                <li key={event.id}>
+                  <button
+                    type="button"
+                    className="cal-day-list-row"
+                    data-testid={`cal-day-list-row-${event.id}`}
+                    onClick={() => openDetail(event)}
+                  >
+                    {event.visibility === 'private' && (
+                      <span className="cal-pill-lock" data-testid={`cal-day-list-lock-${event.id}`}>
+                        <LockIcon />
+                      </span>
+                    )}
+                    <span className="cal-day-list-time">
+                      {event.startTime ? formatTime(event.startTime) : t('calendar.allDay')}
+                    </span>
+                    <span className="cal-day-list-title">{event.title}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+
+            <div className="cal-form-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setFormState({ mode: 'create', date: dayDetail.iso })}
+                data-testid="cal-day-list-add"
+              >
+                {t('calendar.form.createTitle')}
+              </button>
+              <span className="cal-detail-spacer" />
+              <button type="button" className="btn-secondary" onClick={() => setDayDetail(null)} data-testid="cal-day-list-close">
+                {t('common.close')}
+              </button>
             </div>
           </div>
         </div>

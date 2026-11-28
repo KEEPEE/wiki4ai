@@ -33,6 +33,8 @@ const DocumentEditor = lazyWithRetry(() => import('./pages/DocumentEditor'))
 const CalendarPage = lazyWithRetry(() => import('./pages/CalendarPage'))
 // WIKI4AI-161: coordination board — status columns, lease countdown, capacity, agents
 const BoardPage = lazyWithRetry(() => import('./pages/BoardPage'))
+// WIKI4AI-237: the human-facing stack — overview, add, edit, retire, move (dependency-guarded)
+const QueuePage = lazyWithRetry(() => import('./pages/QueuePage'))
 // WIKI4AI-162: work item detail — timeline, comments by kind, handoff card, reservations
 const WorkItemDetailPage = lazyWithRetry(() => import('./pages/WorkItemDetailPage'))
 // WIKI4AI-163: agents — project role, lease-expiry count and token rotation
@@ -41,6 +43,8 @@ const AgentsPage = lazyWithRetry(() => import('./pages/AgentsPage'))
 const ResourcesPage = lazyWithRetry(() => import('./pages/ResourcesPage'))
 // WIKI4AI-164: time in state, cycle time and lease expiries, all straight from /metrics/actors
 const MetricsPage = lazyWithRetry(() => import('./pages/MetricsPage'))
+// WIKI4AI-247: throughput per actor, all straight from /projects/{id}/throughput
+const ThroughputPage = lazyWithRetry(() => import('./pages/ThroughputPage'))
 
 function LazyRouteFallback({ label }: { label?: string }) {
   const { t } = useTranslation()
@@ -117,6 +121,16 @@ function App() {
                       </LazyRoute>
                     }
                   />
+                  {/* WIKI4AI-237: the stack in pickup order — the screen that replaces
+                      the temporary doc 1025; a human manages it without an AI director */}
+                  <Route
+                    path="queue"
+                    element={
+                      <LazyRoute label={t('app.loading')}>
+                        <QueuePage />
+                      </LazyRoute>
+                    }
+                  />
                   {/* WIKI4AI-162: work item detail — timeline, comments by kind,
                       handoff card and the reservations held for this item */}
                   <Route
@@ -154,6 +168,16 @@ function App() {
                     element={
                       <LazyRoute label={t('app.loading')}>
                         <MetricsPage />
+                      </LazyRoute>
+                    }
+                  />
+                  {/* WIKI4AI-247: throughput per actor — every value is a field of
+                      ProjectThroughputResponseDTO, a table per day */}
+                  <Route
+                    path="throughput"
+                    element={
+                      <LazyRoute label={t('app.loading')}>
+                        <ThroughputPage />
                       </LazyRoute>
                     }
                   />

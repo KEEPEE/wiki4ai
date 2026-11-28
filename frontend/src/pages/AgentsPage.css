@@ -58,9 +58,9 @@
 
 .agents-error {
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(255, 71, 87, 0.35);
+  border: 1px solid var(--color-error-border);
   border-radius: 8px;
-  background: rgba(255, 71, 87, 0.08);
+  background: var(--color-error-bg);
   color: var(--color-error-text);
   font-size: 0.85rem;
 }
@@ -152,7 +152,7 @@
 }
 
 .agent-status[data-presence='paused'] {
-  border-color: rgba(255, 200, 0, 0.35);
+  border-color: var(--color-warning-border);
   color: var(--color-warning-text);
 }
 
@@ -257,4 +257,83 @@
 
 .agent-revoke-all {
   margin-top: 0.25rem;
+}
+
+/* ── Delivery log (WIKI4AI-225 MR3) ───────────────────────────────── */
+/* No hard-coded colors here: the design-token ratchet counts them per file.
+   State is carried by text; data-outcome only tints, never encodes alone. */
+
+.delivery-panel {
+  margin-top: 1rem;
+  border-top: 1px solid var(--glass-border);
+  padding-top: 0.8rem;
+}
+
+.delivery-body {
+  margin-top: 0.6rem;
+}
+
+.delivery-config {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.delivery-error {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  color: var(--color-error-text);
+}
+
+.delivery-empty {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.delivery-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.delivery-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.6rem;
+  font-size: 0.85rem;
+  color: var(--text-primary);
+}
+
+.delivery-channel,
+.delivery-outcome {
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.delivery-outcome[data-outcome='failed'] {
+  border-color: var(--color-error-border);
+  color: var(--color-error-text);
+}
+
+.delivery-outcome[data-outcome='coalesced'],
+.delivery-outcome[data-outcome='skipped'] {
+  border-color: var(--color-warning-border);
+  color: var(--color-warning-text);
+}
+
+.delivery-time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.delivery-detail {
+  flex-basis: 100%;
+  color: var(--text-secondary);
 }

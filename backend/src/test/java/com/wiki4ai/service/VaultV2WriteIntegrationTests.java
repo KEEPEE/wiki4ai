@@ -95,6 +95,10 @@ class VaultV2WriteIntegrationTests {
                 // The row may already be gone; nothing here depends on it.
             }
         }
+        // Safety net for rows this class wrote straight through INSERT INTO vault_entries:
+        // the service loop above only sees what getEntriesByUser returns, and a leftover
+        // vault row outlives the user it points at (CleanupCoverageGuard, WI 105 follow-up).
+        jdbc.update("DELETE FROM vault_entries WHERE user_id = ?", userId);
         jdbc.update("DELETE FROM users WHERE username = ?", username);
     }
 

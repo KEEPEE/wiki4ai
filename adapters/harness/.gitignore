@@ -1,0 +1,13 @@
+# Adaptér si zámerne nepíše žiadny lokálny stav. Na rozdiel od adaptéra akcií
+# (WIKI4AI-251, ten má state.json lebo potrebuje dedup) tu žiadny nie je: identita
+# žiadosti je id komentára na wiki, nie kľúč v súbore vedľa adaptéra. Druhá kópia
+# pravdy o actorovi by sa rozšla s tou prvou a nikto by nepoznal, ktorá platí.
+#
+# Čo sa sem môže dostať len náhodou:
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# checkpoint na predanie relácie sa pripravuje ako súbor; lokálna verzia smie obsahovať
+# to, čo do payload nepatrí (tajné hodnoty), preto neputuje do repozitára
+*.checkpoint.local.json

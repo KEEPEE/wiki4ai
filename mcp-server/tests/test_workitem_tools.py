@@ -26,6 +26,7 @@ them can reach a real server.
 import asyncio
 import inspect
 import os
+import re
 import sys
 from unittest.mock import patch
 
@@ -42,9 +43,14 @@ from mcp_server import (
     set_jwt_token,
     workitem_claim,
     workitem_comment,
+    workitem_comment_get,
     workitem_create,
     workitem_get,
     workitem_list,
+    workitem_renew,
+    workitem_release,
+    project_questions,
+    project_approvals,
     workitem_update,
 )
 
@@ -55,6 +61,8 @@ NEW_TOOLS = [
     "workitem_get",
     "workitem_create",
     "workitem_claim",
+    "workitem_renew",
+    "workitem_release",
     "workitem_update",
     "workitem_comment",
 ]
@@ -104,7 +112,7 @@ SAMPLE_ITEM = {
 # ─── actor_whoami ────────────────────────────────────────────────────────────
 
 def test_actor_whoami_calls_whoami_endpoint(api):
-    api.return_value = {"userId": 1, "username": "keepee", "actorId": 7,
+    api.return_value = {"userId": 1, "username": "deploy", "actorId": 7,
                         "handle": "ci-runner", "kind": "agent", "scopes": ["resources"]}
 
     result = actor_whoami()
@@ -116,7 +124,7 @@ def test_actor_whoami_calls_whoami_endpoint(api):
 
 def test_actor_whoami_accepts_credential_without_actor(api):
     """actorId null is a valid answer, not an error — the tool must not invent one."""
-    api.return_value = {"userId": 1, "username": "keepee", "actorId": None,
+    api.return_value = {"userId": 1, "username": "deploy", "actorId": None,
                         "handle": None, "kind": None, "scopes": []}
 
     result = actor_whoami()
@@ -416,6 +424,27 @@ def test_workitem_update_maps_description_to_body(api):
     assert body["labels"] == []
 
 
+def test_workitem_update_clear_external_ref_is_the_only_signal(api):
+    """WIKI4AI-237 follow-up: the unbind travels as clearExternalRef, nothing else.
+
+    There is no external_ref parameter on this tool, so before the follow-up an
+    MCP caller had no way to release a binding. Omitting the flag must leave the
+    body exactly as it was — a caller that never sends it cannot observe a
+    difference (D-85)."""
+    api.return_value = SAMPLE_ITEM
+
+    workitem_update(11, clear_external_ref=True)
+
+    method, path, body = api.call_args.args
+    assert method == "PUT"
+    assert path == "/v1/work-items/11"
+    assert body == {"clearExternalRef": True}
+
+    api.reset_mock()
+    workitem_update(11, title="rename only")
+    assert "clearExternalRef" not in api.call_args.args[2]
+
+
 def test_workitem_update_rejects_claimed_status_with_zero_http_calls(api):
     """THE rule of WIKI4AI-158, measured: no request leaves the MCP server."""
     with pytest.raises(MCPToolError) as exc:
@@ -581,6 +610,110 @@ def test_workitem_comment_propagates_400_missing_body(api):
     assert exc.value.status_code == 400
 
 
+# ─── workitem_comment_get (WIKI4AI-248) ──────────────────────────────────────
+#
+# The card's acceptance is that an agent reads a whole comment in ONE call. The MCP
+# layer's job is narrow, and these tests assert exactly that: the tool sends the right
+# path, sends nothing else, and lets the backend's answer through unchanged. It does
+# not authorize, does not page, does not reshape.
+
+SAMPLE_COMMENT = {
+    "id": 786,
+    "workItemId": 96,
+    "authorActorId": 4,
+    "kind": "note",
+    "body": "x" * 5000,
+    "payload": {"what": "a long statement", "why": "y" * 3000},
+    "createdAt": "2026-11-20T10:00:00",
+}
+
+
+def test_workitem_comment_get_calls_the_single_comment_endpoint(api):
+    api.return_value = SAMPLE_COMMENT
+
+    result = workitem_comment_get(96, 786)
+
+    api.assert_called_once_with("GET", "/v1/work-items/96/comments/786")
+    assert result["id"] == 786
+
+
+def test_workitem_comment_get_returns_the_body_and_payload_it_was_given(api):
+    """The thin layer must not clip or reshape what the backend sent (AC of the card)."""
+    api.return_value = SAMPLE_COMMENT
+
+    result = workitem_comment_get(96, 786)
+
+    assert len(result["body"]) == 5000
+    assert result["body"] == "x" * 5000
+    assert result["payload"]["why"] == "y" * 3000
+
+
+def test_workitem_comment_get_sends_no_body_and_no_query(api):
+    """A read addressed by two ids needs neither a request body nor a query string."""
+    api.return_value = SAMPLE_COMMENT
+
+    workitem_comment_get(96, 786)
+
+    method, path = api.call_args[0]
+    assert method == "GET"
+    assert "?" not in path
+    assert len(api.call_args[0]) == 2, "no request body should be passed to a GET read"
+
+
+def test_workitem_comment_get_rejects_non_numeric_ids_before_any_request(api):
+    for bad in ("not-a-number", 0, -7):
+        with pytest.raises(MCPToolError) as exc:
+            workitem_comment_get(96, bad)
+        assert "comment_id" in exc.value.message
+
+    with pytest.raises(MCPToolError) as exc:
+        workitem_comment_get("nope", 786)
+    assert "work_item_id" in exc.value.message
+
+    assert api.call_count == 0
+
+
+def test_workitem_comment_get_propagates_404_of_foreign_comment(api):
+    """The backend's 'not on this item' 404 reaches the agent with its message intact."""
+    api.side_effect = _backend_error(404, "Comment 786 does not exist on work item 96")
+
+    with pytest.raises(MCPToolError) as exc:
+        workitem_comment_get(96, 786)
+
+    assert exc.value.status_code == 404
+    assert "786" in exc.value.message
+    assert "work item 96" in exc.value.message
+
+
+def test_workitem_comment_get_propagates_403_of_unvisible_project(api):
+    api.side_effect = _backend_error(
+        403, "You have no role in this project and cannot comment on it")
+
+    with pytest.raises(MCPToolError) as exc:
+        workitem_comment_get(96, 786)
+
+    assert exc.value.status_code == 403
+
+
+def test_workitem_comment_get_is_registered_and_its_description_says_404_is_not_an_oracle():
+    """The tool must be visible, and its published prose must carry the codes and the why.
+
+    FastMCP publishes only the prose before Args:, so the assertion reads the
+    description an agent actually sees — not the docstring.
+    """
+    server = create_mcp_server()
+    names = {tool.name for tool in asyncio.run(server.list_tools())}
+    assert "workitem_comment_get" in names, "the new tool is missing from the MCP tools list"
+
+    description = _published_descriptions()["workitem_comment_get"]
+    assert "Error codes this tool can return" in description
+    for code in ("400", "403", "404"):
+        assert code in description, f"{code} is not in the description an agent reads"
+    lowered = description.lower()
+    assert "different work item" in lowered, "the foreign-comment 404 must be named"
+    assert "identical" in lowered, "the description must say the two 404s are indistinguishable"
+
+
 # ─── Registration and docstrings (AC: tools are visible in the tools list) ───
 
 def test_work_item_tools_are_registered_in_tools_list():
@@ -631,8 +764,11 @@ COORDINATION_TOOLS = [
     "workitem_get",
     "workitem_create",
     "workitem_claim",
+    "workitem_renew",
+    "workitem_release",
     "workitem_update",
     "workitem_comment",
+    "workitem_comment_get",
     "inbox_poll",
     "inbox_mark_seen",
     "resource_list",
@@ -640,6 +776,15 @@ COORDINATION_TOOLS = [
     "reservation_list",
     "reservation_create",
     "reservation_release",
+    # WIKI4AI-251 časť E: adaptér hlási výsledok akcie. Nástroj je v tomto zozname,
+    # lebo jeho opis musí niesť error kódy v próze pred Args: — 400 pri neznámom
+    # statuse je presne tá veta, ktorú agent potrebuje pred volaním, nie po ňom.
+    "resource_action_result",
+    "resource_action_results",
+    # WIKI4AI-148: admin nahľad do auditu čítania trezora. Opis nesmie stratiť
+    # rozdiel 403 (prísne ADMIN — vault grant nestačí) od 401: agent s vault
+    # grantom sa musí z prízvuku dozvedieť, prečo mu token na audit nestačí.
+    "vault_read_audit",
 ]
 
 ERROR_CODE_TOKENS = ("400", "401", "403", "404", "409", "422")
@@ -793,5 +938,381 @@ def test_no_published_description_leaks_a_secret_or_a_live_host(tool_name):
 
     assert "Bearer " not in description
     assert "eyJ" not in description, "a JWT fragment must never appear in a description"
-    assert "192.168." not in description
+    assert "192.0.2." not in description
     assert "http://127.0.0.1" not in description
+
+
+# ─── WIKI4AI-230 diel 4a: druh komentára `review` (M3, 2026-11-21) ───────────
+#
+# Druh komentára má DVA zdroje pravdy: WorkItemCommentContract.java (backend) a
+# WORK_ITEM_COMMENT_KINDS + _COMMENT_CONTRACTS tu. Testy nižšie strážia, aby sa
+# nerozšli: prvý zlyhá, ak tu druh chýba; druhý zlyhá (KeyError), ak druh je v
+# zozname ale bez vety kontraktu; tretí strážia slovnú zásobu v chybovej správe,
+# lebo tá je to, čo agent číta a podľa čoho koná.
+
+def test_review_kind_is_known_and_posts_review(api):
+    api.return_value = {"id": 9, "workItemId": 11, "authorActorId": 5, "kind": "review",
+                        "body": "review of !4", "payload": {"verdict": "ok-with-notes"},
+                        "createdAt": "2026-11-21T14:00:00"}
+
+    workitem_comment(11, "review", {"verdict": "ok-with-notes", "body": "review of !4"})
+
+    method, path, body = api.call_args.args
+    assert method == "POST"
+    assert path == "/v1/work-items/11/comments"
+    assert body["kind"] == "review"
+    assert body["payload"]["verdict"] == "ok-with-notes"
+
+
+def test_review_422_names_the_verdict_contract(api):
+    api.side_effect = _backend_error(422, "payload of kind 'review' requires 'verdict'")
+
+    with pytest.raises(MCPToolError) as exc:
+        workitem_comment(11, "review", {"body": "no verdict given"})
+
+    assert exc.value.status_code == 422
+    assert "verdict" in exc.value.message
+
+
+def test_refused_kind_message_lists_all_nine_kinds(api):
+    # 'question' used to be the example of an unknown kind. WIKI4AI-246 made it a real
+    # one, so the probe moved to a word that is still not a kind. WIKI4AI-240 adds
+    # 'approval_request' the same additive way — the lock moves with the vocabulary,
+    # on purpose.
+    with pytest.raises(MCPToolError) as exc:
+        workitem_comment(11, "progress", {"body": "x"})
+
+    assert exc.value.status_code == 400
+    assert api.call_count == 0
+    msg = exc.value.message
+    for kind in ("status", "blocker", "result", "handoff", "note", "decision", "review",
+                 "question", "approval_request"):
+        assert kind in msg
+        assert kind in msg
+
+
+def test_docstring_and_cli_kind_lists_match_the_kinds_tuple():
+    # The Args section of the workitem_comment docstring and the CLI's --kind help
+    # are what an agent reads and picks its kind from. If either drifts from
+    # WORK_ITEM_COMMENT_KINDS the promise lies in one of two directions: the text
+    # forgot a real kind, or it advertises a kind the API refuses (400) — the same
+    # failure the OpenAPI texts had, now guarded on this side too. The source of
+    # truth here is the tuple; the comparison is a set, never a string, so
+    # rewording or reordering the docstring cannot break the guard.
+    doc = " ".join(inspect.getdoc(workitem_comment).split())
+    match = re.search(r"kind:\s*((?:'[a-z_]+'\s*\|\s*)*'[a-z_]+')", doc)
+    assert match, "the workitem_comment docstring no longer lists the kinds after 'kind:'"
+    listed = {token.strip().strip("'") for token in match.group(1).split("|")}
+    assert listed == set(mcp_server.WORK_ITEM_COMMENT_KINDS)
+
+    import wiki4ai_cli
+    assert set(wiki4ai_cli.KINDS) == set(mcp_server.WORK_ITEM_COMMENT_KINDS)
+
+
+# ─── project_questions (WIKI4AI-246) ─────────────────────────────────────────
+
+def test_project_questions_asks_for_open_by_default(api):
+    api.return_value = [{"id": 5, "workItemId": 11, "blocking": True, "answered": False}]
+
+    result = project_questions("my-project")
+
+    assert result["state"] == "open"
+    assert result["returned"] == 1
+    method, path = api.call_args.args
+    assert method == "GET"
+    assert path == "/v1/projects/my-project/questions?state=open"
+
+
+def test_project_questions_refuses_an_unknown_state_before_any_http(api):
+    # A typo in a filter that quietly returns everything is the failure this guards:
+    # the caller would read "everything" as "nothing is open".
+    with pytest.raises(MCPToolError) as exc:
+        project_questions("my-project", "everyting")
+
+    assert exc.value.status_code == 400
+    assert api.call_count == 0
+    for word in ("open", "answered", "all"):
+        assert word in exc.value.message
+
+
+def test_project_questions_refuses_an_empty_slug_before_any_http(api):
+    with pytest.raises(MCPToolError) as exc:
+        project_questions("   ")
+
+    assert exc.value.status_code == 400
+    assert api.call_count == 0
+
+
+def test_project_questions_carries_the_expired_flag_through(api):
+    # Whether a deadline has bitten is the backend's call, made by the same parse that
+    # orders the list. A tool that dropped the field would hand that decision back to the
+    # agent's own clock — which is the thing WIKI4AI-246 exists to remove.
+    api.return_value = [
+        {"id": 5, "workItemId": 11, "blocking": True, "answered": False,
+         "deadline": "2026-01-01", "defaultIfNoAnswer": "keep the current behaviour",
+         "deadlinePassed": True},
+    ]
+
+    row = project_questions("my-project")["items"][0]
+
+    assert row["deadlinePassed"] is True
+    assert row["defaultIfNoAnswer"] == "keep the current behaviour"
+
+
+def test_project_questions_docstring_says_what_to_do_once_the_deadline_passed():
+    # The docstring is the contract an agent reads before it acts. If it stops naming the
+    # flag and the fallback, the row carries a fact nobody is told how to use.
+    doc = project_questions.__doc__ or ""
+    for token in ("deadlinePassed", "default_if_no_answer"):
+        assert token in doc
+
+
+# ─── project_approvals (WIKI4AI-238) ─────────────────────────────────────────
+
+def test_project_approvals_asks_for_pending_by_default(api):
+    api.return_value = [{"id": 7, "workItemId": 11, "status": "pending", "host": "alpha2"}]
+
+    result = project_approvals("my-project")
+
+    assert result["state"] == "pending"
+    assert result["returned"] == 1
+    method, path = api.call_args.args
+    assert method == "GET"
+    assert path == "/v1/projects/my-project/approvals?state=pending"
+
+
+def test_project_approvals_refuses_an_unknown_state_before_any_http(api):
+    # Same ratchet as the questions tool: a typo in a filter must not quietly read
+    # "everything" as "nothing is waiting".
+    with pytest.raises(MCPToolError) as exc:
+        project_approvals("my-project", "everyting")
+
+    assert exc.value.status_code == 400
+    assert api.call_count == 0
+    for word in ("pending", "decided", "all"):
+        assert word in exc.value.message
+
+
+def test_project_approvals_refuses_an_empty_slug_before_any_http(api):
+    with pytest.raises(MCPToolError) as exc:
+        project_approvals("   ")
+
+    assert exc.value.status_code == 400
+    assert api.call_count == 0
+
+
+def test_project_approvals_carries_the_six_contract_fields_through(api):
+    # The decider decides from the row alone — that is what WIKI4AI-240's contract is
+    # for, and a tool that dropped the fields would send the reader back to the item.
+    api.return_value = [{
+        "id": 7, "workItemId": 11, "status": "pending",
+        "host": "alpha2", "command": "modprobe kvm", "reason": "emulator",
+        "risk": "low", "rollback": "rmmod kvm", "verification": "ls /dev/kvm",
+    }]
+
+    row = project_approvals("my-project")["items"][0]
+
+    for field in ("host", "command", "reason", "risk", "rollback", "verification"):
+        assert row[field]
+
+
+def test_project_approvals_docstring_points_at_the_decision_door(api):
+    # Reading is not deciding: the tool must send a waiting agent to the REST door that
+    # enforces a human decider, never imply the agent may decide through MCP.
+    doc = project_approvals.__doc__ or ""
+    assert "approvals" in doc and "decision" in doc
+    assert "human" in doc
+
+
+# ─── WIKI4AI-240: druh komentára `approval_request` (M1, 2026-11-22) ─────────
+#
+# Rovnaká trojica stráže ako pre 'review': kind musí byť v zozname, musí mať
+# vetu kontraktu v _COMMENT_CONTRACTS a nesmie zmiznúť z chybovej správy.
+
+_APPROVAL_PAYLOAD = {
+    "host": "gpu-box-01 (192.0.2.219)",
+    "command": "modprobe kvm && modprobe kvm_amd (credential: vault entry 74)",
+    "reason": "runner needs /dev/kvm for the emulator job",
+    "risk": "a wrong module name fails the modprobe and changes nothing",
+    "rollback": "rmmod kvm_amd; revert the udev rule the command adds",
+    "verification": "ls -l /dev/kvm exists; emulator smoke test passes",
+}
+
+
+def test_approval_request_kind_is_known_and_posts_it(api):
+    api.return_value = {"id": 12, "workItemId": 11, "authorActorId": 5,
+                        "kind": "approval_request", "body": "povoliť /dev/kvm",
+                        "payload": _APPROVAL_PAYLOAD,
+                        "createdAt": "2026-11-22T10:00:00"}
+
+    workitem_comment(11, "approval_request", dict(_APPROVAL_PAYLOAD, body="povoliť /dev/kvm"))
+
+    method, path, body = api.call_args.args
+    assert method == "POST"
+    assert path == "/v1/work-items/11/comments"
+    assert body["kind"] == "approval_request"
+    assert body["payload"]["rollback"] == _APPROVAL_PAYLOAD["rollback"]
+
+
+def test_approval_request_422_names_the_missing_field(api):
+    api.side_effect = _backend_error(
+        422, "payload of kind 'approval_request' requires 'rollback'")
+
+    with pytest.raises(MCPToolError) as exc:
+        workitem_comment(11, "approval_request", {"body": "no rollback named"})
+
+    assert exc.value.status_code == 422
+    assert "rollback" in exc.value.message
+
+
+def test_approval_request_has_a_contract_sentence(api):
+    # The KeyError guard: a kind in the list without a contract sentence.
+    sentence = mcp_server._COMMENT_CONTRACTS["approval_request"]
+    for field in ("host", "command", "reason", "risk", "rollback", "verification"):
+        assert field in sentence
+
+
+def test_question_has_a_contract_sentence(api):
+    # Same KeyError guard for WIKI4AI-246's kind: a 422 on a 'question' comment is
+    # formatted from this table, so the sentence has to exist.
+    sentence = mcp_server._COMMENT_CONTRACTS["question"]
+    for field in ("blocking", "deadline", "default_if_no_answer"):
+        assert field in sentence
+
+
+# ─── workitem_renew / workitem_release (WIKI4AI-215) ─────────────────────────
+#
+# The lease is a TTL with a reaper behind it. Two failures of this card are worth
+# more than a happy path: an agent that let its lease lapse must be told to stop
+# working and re-claim, and an agent that wants to hand an item back must not be
+# allowed to do it silently.
+
+def test_workitem_renew_calls_lease_endpoint_without_a_body(api):
+    """The holder is the credential's actor, so renew sends no token and no body."""
+    api.return_value = {"id": 11, "status": "running", "assigneeActorId": 7,
+                        "claimToken": "b" * 64, "leaseExpiresAt": "2026-11-22T07:00:00",
+                        "version": 4, "updatedAt": "2026-11-22T06:00:00"}
+
+    result = workitem_renew(11)
+
+    api.assert_called_once_with("POST", "/v1/work-items/11/lease")
+    assert result["leaseExpiresAt"] == "2026-11-22T07:00:00"
+    # The token in this response is the only place it exists after a claim.
+    assert result["claimToken"]
+
+
+def test_workitem_renew_409_says_the_lease_is_already_gone(api):
+    api.side_effect = _backend_error(
+        409,
+        "Work item 11 holds no lease to extend: it is in status 'ready'.",
+    )
+
+    with pytest.raises(MCPToolError) as exc:
+        workitem_renew(11)
+
+    message = exc.value.message
+    assert exc.value.status_code == 409
+    assert "reaper" in message
+    # The agent is sent to re-read and re-claim, not left to keep editing.
+    assert "workitem_get" in message
+    assert "claim it again" in message
+
+
+def test_workitem_renew_403_without_actor_tells_the_agent_what_to_do(api):
+    api.side_effect = _backend_error(
+        403,
+        "Extending a lease requires an actor identity; this credential names no actor",
+    )
+
+    with pytest.raises(MCPToolError) as exc:
+        workitem_renew(11)
+
+    assert exc.value.status_code == 403
+    assert "w4a_" in exc.value.message
+    assert "Backend said:" in exc.value.message
+
+
+def test_workitem_renew_keeps_a_foreign_holder_403_as_a_different_answer(api):
+    """Not the holder is not the same fault as having no actor."""
+    api.side_effect = _backend_error(
+        403,
+        "Only the actor holding the lease (assigneeActorId=9) may extend it; "
+        "this credential acts as actor 7",
+    )
+
+    with pytest.raises(MCPToolError) as exc:
+        workitem_renew(11)
+
+    assert exc.value.status_code == 403
+    assert "assigneeActorId" in exc.value.message
+    assert "w4a_" not in exc.value.message
+
+
+def test_workitem_release_sends_the_reason_and_returns_an_empty_triple(api):
+    api.return_value = {"id": 11, "status": "ready", "assigneeActorId": None,
+                        "claimToken": None, "leaseExpiresAt": None,
+                        "version": 5, "updatedAt": "2026-11-22T06:10:00"}
+
+    result = workitem_release(11, "waiting on second-manager OK for the migration")
+
+    api.assert_called_once_with(
+        "POST", "/v1/work-items/11/release",
+        {"reason": "waiting on second-manager OK for the migration"},
+    )
+    assert result["status"] == "ready"
+    assert result["assigneeActorId"] is None
+    assert result["leaseExpiresAt"] is None
+
+
+def test_workitem_release_refuses_a_blank_reason_before_any_request(api):
+    """A silent release is the failure this card exists to prevent."""
+    for blank in (None, "", "   "):
+        with pytest.raises(MCPToolError) as exc:
+            workitem_release(11, blank)
+        assert exc.value.status_code == 400
+        assert "reason" in exc.value.message
+
+    api.assert_not_called()
+
+
+def test_workitem_release_strips_the_reason_but_invents_nothing(api):
+    workitem_release(11, "  taking another card meanwhile  ")
+    _, _, body = api.call_args.args
+    assert body == {"reason": "taking another card meanwhile"}
+
+
+def test_workitem_release_409_explains_the_reaper_took_it_back(api):
+    api.side_effect = _backend_error(
+        409,
+        "Work item 11 holds no claim to release: it is in status 'ready'.",
+    )
+
+    with pytest.raises(MCPToolError) as exc:
+        workitem_release(11, "done for tonight")
+
+    message = exc.value.message
+    assert exc.value.status_code == 409
+    assert "reaper" in message
+    assert "no comment is needed" in message
+
+
+def test_workitem_release_422_from_the_secret_guard_is_passed_through(api):
+    """The release rolled back; the agent must see the guard, not a rewritten text."""
+    api.side_effect = _backend_error(
+        422, "the comment carries what looks like a GitLab token (glpat-…)")
+
+    with pytest.raises(MCPToolError) as exc:
+        workitem_release(11, "here is my token glpat-abc")
+
+    assert exc.value.status_code == 422
+
+
+def test_renew_and_release_advertise_the_heartbeat_rule_to_the_agent():
+    """The AC asks the tool text to say when to renew; FastMCP publishes only prose
+    before the first structured section, so the rule must be in that prose."""
+    descriptions = _published_descriptions()
+    for name in ("workitem_renew", "workitem_release"):
+        description = descriptions[name]
+        assert ERROR_CODES_MARKER in description
+        assert "20 minutes" in descriptions["workitem_renew"]
+        assert "Args:" not in description

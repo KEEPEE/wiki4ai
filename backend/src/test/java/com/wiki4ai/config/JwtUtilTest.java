@@ -485,4 +485,111 @@ class JwtUtilTest {
             assertDoesNotThrow(() -> new JwtUtil(mixed32Bytes, 1000L, 2000L));
         }
     }
+
+    /**
+     * WIKI4AI-253: the one rule the transition gate relaxes, isolated.
+     * <p>
+     * {@link JwtUtil#parseAccessTokenAllowingMissingExpiry} differs from
+     * {@link JwtUtil#parseAccessToken} in exactly one rule — a missing {@code exp} is
+     * tolerated. Everything else WIKI4AI-197 put in place still holds here, and each
+     * case below is that rule being proven to still hold. The method is a door the
+     * caller must guard with an {@code api_tokens} lookup; these tests deliberately
+     * say nothing about that, because the point is that the door itself is no looser
+     * than it has to be.
+     */
+    @Nested
+    class ParseAccessTokenAllowingMissingExpiryRules {
+
+        /** Same secret the outer fixture uses, so tokens minted here verify there. */
+        private static final String SECRET = "ThisIsASecretKeyForTestingPurposesOnly1234567890AB";
+
+        private final javax.crypto.SecretKey key =
+                io.jsonwebtoken.security.Keys.hmacShaKeyFor(SECRET.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        private final JwtUtil util = new JwtUtil(SECRET, 86_400_000L, 604_800_000L);
+
+        /** Mint exactly the claims the test names; anything not set is really absent. */
+        private String mint(String subject, String type, java.util.Date expiry) {
+            io.jsonwebtoken.JwtBuilder builder = Jwts.builder()
+                    .issuedAt(new java.util.Date())
+                    .signWith(key);
+            if (subject != null) {
+                builder.subject(subject);
+            }
+            if (type != null) {
+                builder.claim("type", type);
+            }
+            if (expiry != null) {
+                builder.expiration(expiry);
+            }
+            return builder.compact();
+        }
+
+        @Test
+        void acceptsTheTokenGenerateInfiniteTokenMints() {
+            String legacy = util.generateInfiniteToken("deploy");
+
+            var claims = util.parseAccessTokenAllowingMissingExpiry(legacy);
+
+            assertTrue(claims.isPresent(),
+                    "the exact credential named API tokens were minted from must be parseable");
+            assertEquals("deploy", claims.get().getSubject());
+            assertNull(claims.get().getExpiration(),
+                    "the whole point: this credential has no expiry to check");
+
+            // And the strict rule still refuses it — the gate is opt-in per call site.
+            assertTrue(util.parseAccessToken(legacy).isEmpty(),
+                    "parseAccessToken must keep refusing a token with no exp");
+        }
+
+        @Test
+        void stillRejectsBadSignature() {
+            String forgedBySomeoneElse = new JwtUtil(
+                    "ThisIsADifferentSecretKeyForTesting1234567890ABCDEF", 1000L, 2000L)
+                    .generateInfiniteToken("deploy");
+
+            assertTrue(util.parseAccessTokenAllowingMissingExpiry(forgedBySomeoneElse).isEmpty());
+        }
+
+        @Test
+        void stillRejectsRefreshTokenAndTokenWithNoType() {
+            assertTrue(util.parseAccessTokenAllowingMissingExpiry(
+                    mint("alice", "REFRESH", null)).isEmpty(),
+                    "a refresh token is not an access token, expiry or not");
+            assertTrue(util.parseAccessTokenAllowingMissingExpiry(
+                    mint("alice", null, null)).isEmpty(),
+                    "an untyped token is not an access token either");
+        }
+
+        @Test
+        void stillRejectsBlankOrMissingSubject() {
+            assertTrue(util.parseAccessTokenAllowingMissingExpiry(
+                    mint("   ", "ACCESS", null)).isEmpty());
+            assertTrue(util.parseAccessTokenAllowingMissingExpiry(
+                    mint(null, "ACCESS", null)).isEmpty());
+        }
+
+        @Test
+        void stillRejectsAnExpiredToken() {
+            String expired = mint("alice", "ACCESS", new java.util.Date(System.currentTimeMillis() - 60_000L));
+
+            assertTrue(util.parseAccessTokenAllowingMissingExpiry(expired).isEmpty(),
+                    "tolerating a MISSING expiry is not tolerating a PAST one");
+        }
+
+        @Test
+        void acceptsATokenThatDoesCarryAnExpiry() {
+            String normal = mint("alice", "ACCESS", new java.util.Date(System.currentTimeMillis() + 60_000L));
+
+            assertTrue(util.parseAccessTokenAllowingMissingExpiry(normal).isPresent(),
+                    "the lenient parse is a superset: a normal access token still works");
+        }
+
+        @Test
+        void rejectsNullAndBlankWithoutTouchingTheParser() {
+            assertTrue(util.parseAccessTokenAllowingMissingExpiry(null).isEmpty());
+            assertTrue(util.parseAccessTokenAllowingMissingExpiry("   ").isEmpty());
+            assertTrue(util.parseAccessTokenAllowingMissingExpiry("not.a.jwt").isEmpty());
+        }
+    }
 }

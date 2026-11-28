@@ -40,7 +40,11 @@ import java.util.List;
  * and the V22 trigger catches an UPDATE issued by anything that reaches the
  * database. {@code save} is the one write that stays, and
  * {@code WorkItemCommentService.create} is the only code in the application that
- * calls it.
+ * calls it — with one documented exception: {@code AgentWatchService} (WIKI4AI-239)
+ * writes its system notifications directly with {@code author_actor_id = null},
+ * because a scheduled sweep has no credential to attribute and the service's
+ * attribution rule guards statements <i>callers</i> make; the handoff target rule of
+ * WIKI4AI-174 is re-applied there.
  * <p>
  * What is left to the database is the {@code ON DELETE CASCADE} from
  * {@code work_items} (SPEC's DDL): deleting an item takes its comments with it. That
@@ -110,6 +114,79 @@ public interface WorkItemCommentRepository extends JpaRepository<WorkItemComment
      */
     List<WorkItemComment> findByWorkItemIdInAndKindAndIdGreaterThanOrderByIdAsc(
             Collection<Long> workItemIds, String kind, Long id, Pageable pageable);
+
+    /**
+     * Every comment of a set of work items (WIKI4AI-217, inbox retraction filter).
+     * <p>
+     * The inbox read asks "which of the comments on the items this page touches carry
+     * a retraction?" — one indexed read over {@code idx_wic_item_id}, then whole-key
+     * matching on the decoded payload JSON in the service. The payload TEXT is still
+     * never pattern-matched and no query here is named after it: the
+     * {@code ActorInboxCursorIntegrationTest.NoOffset} guard rejects even a derived
+     * query whose name contains "payload", and this name carries only columns.
+     */
+    List<WorkItemComment> findByWorkItemIdIn(Collection<Long> workItemIds);
+
+    /**
+     * Every comment of one kind across a set of work items (WIKI4AI-246). This is what
+     * makes "the open questions of a project" one query instead of one per item.
+     */
+    List<WorkItemComment> findByWorkItemIdInAndKindOrderByCreatedAtAscIdAsc(
+            Collection<Long> workItemIds, String kind);
+
+    /**
+     * The answers of given questions, in one lookup (WIKI4AI-246). Indexed by
+     * {@code idx_wic_answers_question} from V32 — that index is the reason the answer
+     * link is a column and not a key inside the payload TEXT.
+     */
+    List<WorkItemComment> findByKindAndAnswersQuestionIdIn(
+            String kind, Collection<Long> questionIds);
+
+    /**
+     * Keyset page of comments of <b>several</b> kinds over a set of work items, oldest id
+     * first (WIKI4AI-238). The escalation stream of WIKI4AI-246 asked for one kind; the
+     * same stream now also carries undecided {@code approval_request} comments, and
+     * {@code KindIn} keeps the read one lookup on V22's {@code (work_item_id, kind)}
+     * instead of one query per kind. The kind set is a fixed list inside the service,
+     * never caller input — which is what makes widening it safe.
+     */
+    List<WorkItemComment> findByWorkItemIdInAndKindInAndIdGreaterThanOrderByIdAsc(
+            Collection<Long> workItemIds, Collection<String> kinds, Long id, Pageable pageable);
+
+    /**
+     * The newest comments of one kind over a set of work items, newest id first
+     * (WIKI4AI-226, checkpoint resume). The resume read asks "what is the latest
+     * checkpoint handoff addressed to this actor" — one indexed read over
+     * {@code idx_wic_item_id} with a bounded page, newest first, so the read is O(page)
+     * no matter how much history the actor has. Which of those handoffs carry a
+     * checkpoint and name the caller is decided afterwards, in the service, by decoding
+     * the payload JSON — the same method WIKI4AI-151 used for {@code needs_human}. The
+     * name carries only columns, as every query here must (see
+     * {@code ActorInboxCursorIntegrationTest.NoOffset}).
+     */
+    List<WorkItemComment> findByWorkItemIdInAndKindOrderByIdDesc(
+            Collection<Long> workItemIds, String kind, Pageable pageable);
+
+    /**
+     * Keyset page of the comments of one kind that carry an answer link, oldest id first
+     * (WIKI4AI-269, stream "question_answered").
+     * <p>
+     * {@code kind = 'decision' AND answers_question_id IS NOT NULL AND id > ? ORDER BY id}
+     * — the keyset of the derived stream over the link column V32 added, and
+     * {@code idx_wic_answers_question} is the index that makes the not-null side cheap.
+     * Which of those decisions answer a question <b>of the reading actor</b> is decided
+     * afterwards, in the service, by loading the named question rows and comparing their
+     * {@code author_actor_id} — a whole-column comparison, never a pattern on the payload
+     * TEXT, and the name carries only columns (the {@code NoOffset} guard of
+     * {@code ActorInboxCursorIntegrationTest} rejects anything else on this interface).
+     * <p>
+     * The page is the raw scanned rows, not the shown items: the cursor advances over what
+     * was read, exactly as the mention stream advances over handoffs addressed to someone
+     * else. A reader polling regularly therefore scans only the decisions written since its
+     * last poll, whatever the total size of the table.
+     */
+    List<WorkItemComment> findByKindAndAnswersQuestionIdIsNotNullAndIdGreaterThanOrderByIdAsc(
+            String kind, Long id, Pageable pageable);
 
     // ── The operations this table does not allow ──────────────────────────────
 

@@ -16,7 +16,7 @@
 #   $3 = IMAGE_RETENTION : how many NEWEST tags per repository to keep (default 3)
 #
 #   Environment overrides (all optional):
-#     IMAGE_NAMESPACE  default git.keepee.duckdns.org/services/wiki4ai
+#     IMAGE_NAMESPACE  default git.example.com/services/wiki4ai
 #     IMAGE_RETENTION  default 3
 #     DISK_PATH        default /
 #     DISK_WARN_PCT    default 90
@@ -24,7 +24,7 @@
 # ---------------------------------------------------------------------------
 # WHY `docker image prune` IS THE WRONG TOOL HERE - DO NOT "SIMPLIFY" THIS TO IT
 # ---------------------------------------------------------------------------
-# Observed twice on 192.168.77.219: `docker system df` reported 55.5 GB
+# Observed twice on 192.0.2.219: `docker system df` reported 55.5 GB
 # reclaimable while `docker image prune` found 0 (later 1) dangling images and
 # cheerfully concluded there was nothing to clean up. Both statements were true
 # at the same time.
@@ -111,7 +111,7 @@ RETENTION=${3:-}
 # still behaves correctly if it is invoked as a bare `sh -s` with the CI variables
 # exported into the remote shell instead of passed as positional arguments.
 [ -n "$CURRENT_TAG" ] || CURRENT_TAG=${CI_COMMIT_SHORT_SHA:-}
-IMAGE_NAMESPACE=${IMAGE_NAMESPACE:-${IMAGE_REGISTRY:-git.keepee.duckdns.org/services/wiki4ai}}
+IMAGE_NAMESPACE=${IMAGE_NAMESPACE:-${IMAGE_REGISTRY:-git.example.com/services/wiki4ai}}
 DISK_PATH=${DISK_PATH:-/}
 DISK_WARN_PCT=${DISK_WARN_PCT:-90}
 

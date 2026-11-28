@@ -62,8 +62,8 @@
 /* ── Error State — Graceful degradation (raw source + hint) ─────── */
 
 .plantuml-diagram__error {
-  background: rgba(255, 59, 48, 0.1);
-  border: 1px solid rgba(255, 59, 48, 0.3);
+  background: var(--color-error-bg);
+  border: 1px solid var(--color-error-border);
   border-radius: 12px;
   padding: 16px 20px;
   color: var(--color-error-text);
@@ -81,7 +81,7 @@
 .plantuml-diagram__error p {
   margin: 0 0 8px 0;
   line-height: 1.5;
-  color: rgba(255, 107, 107, 0.85);
+  color: var(--color-error-text);
 }
 
 .plantuml-diagram__hint {

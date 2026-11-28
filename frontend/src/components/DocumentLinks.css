@@ -91,7 +91,7 @@
 
 .link-item-title:hover {
   color: var(--color-info-text);
-  text-shadow: 0 0 8px rgba(0, 229, 255, 0.3);
+  text-shadow: 0 0 8px var(--info-glow);
 }
 
 .btn-link-remove {

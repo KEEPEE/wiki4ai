@@ -114,9 +114,49 @@ public class Project {
      * Written by JPQL UPDATE, never by load-and-save, so {@code updatedAt} stays put.
      * {@code updatable = false} for the same reason as {@link #pinned}.
      */
+    /**
+     * D-99: when true, a change whose base is behind the target branch is not
+     * mergeable — the merge plan says so instead of merely reporting it. Default
+     * false. The column is added in V30; the comment there explains why it lives
+     * there and not under a number of its own.
+     */
+    @Column(name = "require_up_to_date_base", nullable = false)
+    @Builder.Default
+    private boolean requireUpToDateBase = false;
+
+    /**
+     * D-99: written through the project update, never by a builder. The builder default
+     * is the only place the false lives, so nobody constructs a strict project by accident.
+     */
+    public void setRequireUpToDateBase(boolean requireUpToDateBase) {
+        this.requireUpToDateBase = requireUpToDateBase;
+    }
+
     @Column(name = "sort_order", nullable = false, updatable = false)
     @Builder.Default
     private int sortOrder = 0;
+
+    /**
+     * Definition of done of this project (WIKI4AI-236 vrstva 2). A comma-separated
+     * list of requirements, each {@code result:<payloadKey>} — e.g.
+     * {@code result:tested} means "done only with a 'result' comment whose payload
+     * carries a non-empty 'tested' (a link to the test on dev)". Null or blank =
+     * the project defines nothing: the pre-236 behaviour (WIKI4AI-150's 409
+     * invariant only) stands untouched, which is what keeps 243/239/240/244/247
+     * green (D-85). The column is added in V36; the grammar is validated and
+     * enforced by {@code DefinitionOfDoneGrammar} in the service layer.
+     */
+    @Column(name = "definition_of_done", length = 255)
+    private String definitionOfDone;
+
+    /**
+     * Set the definition of done (WIKI4AI-236). Written only through
+     * {@code ProjectDefinitionOfDoneService}, which validates the grammar first;
+     * an empty string is normalized to null there ("no definition").
+     */
+    public void setDefinitionOfDone(String definitionOfDone) {
+        this.definitionOfDone = definitionOfDone;
+    }
 
     /** Maximum allowed hierarchy depth (root project = level 1). */
     public static final int MAX_HIERARCHY_DEPTH = 5;

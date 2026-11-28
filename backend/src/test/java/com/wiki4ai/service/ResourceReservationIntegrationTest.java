@@ -151,9 +151,12 @@ class ResourceReservationIntegrationTest {
 
         // Default caller: an ADMIN user acting through its own agent — allowed to write the
         // ledger and to hold capacity. Tests that need another caller install it explicitly.
+        // WIKI4AI-141: the ledger write no longer rides the account's ADMIN role — the
+        // fixture carries the family's own rung, 'admin:resources', which is what an
+        // agent-bound token can actually hold.
         saveActor("res155-admin-agent", Actor.KIND_AGENT, ADMIN);
         authenticate(ADMIN, actorRepository.findByHandle("res155-admin-agent").orElseThrow().getId(),
-                List.of("read", "write"));
+                List.of("read", "write", "admin:resources"));
     }
 
     @AfterEach
@@ -809,6 +812,121 @@ class ResourceReservationIntegrationTest {
             assertThat(reservationRepository.findById(((Number) body.get("id")).longValue()))
                     .get()
                     .hasFieldOrPropertyWithValue("reason", "ci");
+        }
+    }
+
+    // ── WIKI4AI-219: the capacity 409 says who holds the slots and until when ──
+
+    @Nested
+    @DisplayName("WIKI4AI-219: capacity 409 carries heldBy and until")
+    class CapacityConflictCarriesHolders {
+
+        /** A resource of the kind the AC names: one LLM endpoint, N concurrent calls. */
+        private void createEndpoint(String key, int capacity) throws Exception {
+            mockMvc.perform(post("/api/v1/resources")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(ResourceRequestDTO.builder()
+                                    .key(key)
+                                    .name("LLM endpoint " + key)
+                                    .kind("llm-endpoint")
+                                    .capacity(capacity)
+                                    .build())))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.kind").value("llm-endpoint"));
+        }
+
+        private LocalDateTime heldUntil(String key, int index) {
+            return reservationRepository
+                    .findByResourceIdAndReleasedAtIsNullOrderByExpiresAtAsc(
+                            resourceRepository.findByKey(key).orElseThrow().getId())
+                    .get(index).getExpiresAt();
+        }
+
+        @Test
+        void theSecondActorGets409ThatNamesTheFirstOneAndItsExpiry() throws Exception {
+            createEndpoint("llm-one", 1);
+            authenticate(OWNER, agentActorId);
+            assertThat(reserve("llm-one", "{\"slots\":1}").getResponse().getStatus()).isEqualTo(201);
+            LocalDateTime expiresAt = heldUntil("llm-one", 0);
+
+            authenticate(STRANGER, strangerAgentActorId);
+            mockMvc.perform(post("/api/v1/resources/llm-one/reserve")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"slots\":1}"))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.status").value(409))
+                    .andExpect(jsonPath("$.error").value("Conflict"))
+                    // D-85: the sentence is word for word the one this branch always threw.
+                    .andExpect(jsonPath("$.message").value(
+                            "Insufficient capacity on resource 'llm-one': requested 1, available 0"))
+                    .andExpect(jsonPath("$.resourceKey").value("llm-one"))
+                    .andExpect(jsonPath("$.requestedSlots").value(1))
+                    .andExpect(jsonPath("$.availableSlots").value(0))
+                    .andExpect(jsonPath("$.heldBy").isArray())
+                    .andExpect(jsonPath("$.heldBy.length()").value(1))
+                    .andExpect(jsonPath("$.heldBy[0].actorId").value(agentActorId.intValue()))
+                    .andExpect(jsonPath("$.heldBy[0].handle").value("res155-agent"))
+                    .andExpect(jsonPath("$.heldBy[0].slots").value(1))
+                    .andExpect(jsonPath("$.heldBy[0].until").value(expiresAt.toString()))
+                    // until = the latest expiry of the live holdings, read from the row.
+                    .andExpect(jsonPath("$.until").value(expiresAt.toString()));
+        }
+
+        @Test
+        void aDisabledResourceDoesNotPretendSomebodyHoldsIt() throws Exception {
+            createEndpoint("llm-off", 2);
+            mockMvc.perform(put("/api/v1/resources/llm-off")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"enabled\":false}"))
+                    .andExpect(status().isOk());
+
+            mockMvc.perform(post("/api/v1/resources/llm-off/reserve")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"slots\":1}"))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value("Resource 'llm-off' is disabled"))
+                    .andExpect(jsonPath("$.heldBy").doesNotExist())
+                    .andExpect(jsonPath("$.until").doesNotExist());
+        }
+
+        @Test
+        void heldByIsAnArrayAndNamesEveryHolderWhenCapacityIsTwo() throws Exception {
+            createEndpoint("llm-two", 2);
+            authenticate(OWNER, agentActorId);
+            reserve("llm-two", "{\"slots\":1}");
+            authenticate(STRANGER, strangerAgentActorId);
+            reserve("llm-two", "{\"slots\":1}");
+
+            // One name would be a guess here: two actors hold the two slots between them.
+            mockMvc.perform(post("/api/v1/resources/llm-two/reserve")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"slots\":1}"))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.heldBy.length()").value(2))
+                    .andExpect(jsonPath("$.heldBy[*].handle").value(
+                            org.hamcrest.Matchers.containsInAnyOrder(
+                                    "res155-agent", "res155-stranger-agent")))
+                    .andExpect(jsonPath("$.heldBy[*].slots").value(
+                            org.hamcrest.Matchers.containsInAnyOrder(1, 1)));
+        }
+
+        @Test
+        void aRefusedReservationWritesNothingToTheLedger() throws Exception {
+            createEndpoint("llm-intact", 1);
+            authenticate(OWNER, agentActorId);
+            reserve("llm-intact", "{\"slots\":1}");
+
+            authenticate(STRANGER, strangerAgentActorId);
+            mockMvc.perform(post("/api/v1/resources/llm-intact/reserve")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"slots\":1}"))
+                    .andExpect(status().isConflict());
+
+            // The 409 is an answer, not a partial write: the counter and the rows still
+            // describe exactly the one holding that succeeded.
+            assertThat(activeSlots("llm-intact")).isEqualTo(1);
+            assertThat(reservationRepository.countByResourceIdAndReleasedAtIsNull(
+                    resourceRepository.findByKey("llm-intact").orElseThrow().getId())).isEqualTo(1L);
         }
     }
 }

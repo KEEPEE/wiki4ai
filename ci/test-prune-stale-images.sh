@@ -38,7 +38,7 @@ fi
 trap 'rm -rf "$WORK"' EXIT INT TERM
 mkdir -p "$WORK/bin"
 
-NS=git.keepee.duckdns.org/services/wiki4ai
+NS=git.example.com/services/wiki4ai
 DEPLOY_TAG=83e0eb32
 FAILURES=0
 CHECKS=0
@@ -119,7 +119,7 @@ export MOCK_ARGV="$WORK/argv.txt"
 #   mcp       83e0eb32 0188a3e0 60faa330 82097c60
 #   embedding 0188a3e0 60faa330 82097c60 83e0eb32   <- deploy tag is the OLDEST
 #   foreign   pgvector/pgvector:pg16  yuzutech/kroki:0.32.4
-#             git.keepee.duckdns.org/services/otherproject/backend:deadbeef
+#             git.example.com/services/otherproject/backend:deadbeef
 #             postgres:16-alpine
 # ---------------------------------------------------------------------------
 write_images() {
@@ -144,7 +144,7 @@ write_images() {
 2026-10-07 10:03:00 +0200 CEST|$NS/embedding|83e0eb32|sha256:cc14000000000000000000000000000000000000000000000000000000000004|@sha256:ff14000000000000000000000000000000000000000000000000000000000004|1.57GB
 2026-01-01 00:00:00 +0100 CET|pgvector/pgvector|pg16|sha256:ff21000000000000000000000000000000000000000000000000000000000001|@sha256:ff21000000000000000000000000000000000000000000000000000000000001|500MB
 2026-01-01 00:00:00 +0100 CET|yuzutech/kroki|0.32.4|sha256:ff22000000000000000000000000000000000000000000000000000000000001|@sha256:ff22000000000000000000000000000000000000000000000000000000000001|300MB
-2026-01-01 00:00:00 +0100 CET|git.keepee.duckdns.org/services/otherproject/backend|deadbeef|sha256:ff23000000000000000000000000000000000000000000000000000000000001|@sha256:ff23000000000000000000000000000000000000000000000000000000000001|100MB
+2026-01-01 00:00:00 +0100 CET|git.example.com/services/otherproject/backend|deadbeef|sha256:ff23000000000000000000000000000000000000000000000000000000000001|@sha256:ff23000000000000000000000000000000000000000000000000000000000001|100MB
 2026-01-01 00:00:00 +0100 CET|postgres|16-alpine|sha256:ff24000000000000000000000000000000000000000000000000000000000001|@sha256:ff24000000000000000000000000000000000000000000000000000000000001|400MB
 EOF
 }
@@ -310,7 +310,7 @@ assert_rmi_lacks "untagged wiki4ai image was NOT pruned" "<none>"
 assert_lacks "foreign pgvector image untouched" "DELETE pgvector/pgvector:pg16"
 assert_lacks "foreign yuzutech/kroki image untouched" "DELETE yuzutech/kroki:0.32.4"
 assert_lacks "foreign postgres image untouched" "DELETE postgres:16-alpine"
-assert_lacks "foreign project on the SAME registry host untouched" "DELETE git.keepee.duckdns.org/services/otherproject/backend:deadbeef"
+assert_lacks "foreign project on the SAME registry host untouched" "DELETE git.example.com/services/otherproject/backend:deadbeef"
 assert_has "df reported before" "df before"
 assert_has "df reported after"  "df after"
 assert_has "freed GB reported"  "freed: 0.78 GB"

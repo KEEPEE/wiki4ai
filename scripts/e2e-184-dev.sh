@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # WIKI4AI-184 — end-to-end check of pin-to-top + custom order on the dev stack.
 #
-# Run ON the dev host (192.168.77.219). The admin password is read from the stack's
+# Run ON the dev host (192.0.2.219). The admin password is read from the stack's
 # compose.yaml and never printed. The script only reports projects and documents it
 # created itself (tagged with a run id), so pre-existing dev data is untouched.
 #

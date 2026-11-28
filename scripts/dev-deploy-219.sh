@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# WIKI4AI-183 — deploy the wiki4ai-campaign dev stack on 192.168.77.219.
+# WIKI4AI-183 — deploy the wiki4ai-campaign dev stack on 192.0.2.219.
 #
 # Run this FROM THE DSH CONTAINER / workspace. It does three things:
 #   (1) tars the repo source (backend, frontend, mcp-server, embedding) and pipes it
@@ -13,8 +13,8 @@
 # Environment (all overridable):
 #   WIKI4AI_SSH_PW    REQUIRED — host ssh password (used by sshpass).
 #   WIKI4AI_SUDO_PW   host sudo password (defaults to WIKI4AI_SSH_PW).
-#   WIKI4AI_HOST      host address (default 192.168.77.219).
-#   WIKI4AI_USER      host user (default keepee).
+#   WIKI4AI_HOST      host address (default 192.0.2.219).
+#   WIKI4AI_USER      host user (default deploy).
 #   REPO_DIR          repo root (default: parent dir of this script).
 #
 # Example (secrets come from the environment / vault, never hardcoded here):
@@ -23,8 +23,8 @@
 # Subcommands passed through to the host deploy.sh: all | build | up | restart | ps | logs [svc]
 set -euo pipefail
 
-HOST="${WIKI4AI_HOST:-192.168.77.219}"
-USER_="${WIKI4AI_USER:-keepee}"
+HOST="${WIKI4AI_HOST:-192.0.2.219}"
+USER_="${WIKI4AI_USER:-deploy}"
 SSH_PW="${WIKI4AI_SSH_PW:?set WIKI4AI_SSH_PW to the host ssh password}"
 SUDO_PW="${WIKI4AI_SUDO_PW:-$SSH_PW}"
 

@@ -1,6 +1,7 @@
 package com.wiki4ai.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.wiki4ai.service.WorkItemCommentContract;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -32,7 +33,7 @@ import java.util.Map;
  * <ul>
  *   <li>{@code body} missing or blank → <b>400</b>: a required field of the request
  *   is absent ({@code body TEXT NOT NULL} in V22);</li>
- *   <li>{@code kind} missing or not one of the six → <b>400</b>: the request names
+ *   <li>{@code kind} missing or not one of the nine → <b>400</b>: the request names
  *   something the API does not have;</li>
  *   <li>{@code payload} not satisfying the contract of the kind → <b>422</b>: the
  *   request was understood, its payload breaks a contract.</li>
@@ -49,7 +50,7 @@ import java.util.Map;
 @Schema(description = "Nový komentár work itemu")
 public class WorkItemCommentRequestDTO {
 
-    @Schema(description = "status | blocker | result | handoff | note | decision",
+    @Schema(description = WorkItemCommentContract.KIND_LIST_DESCRIPTION,
             requiredMode = Schema.RequiredMode.REQUIRED, example = "result")
     private String kind;
 
@@ -59,7 +60,21 @@ public class WorkItemCommentRequestDTO {
 
     @Schema(description = "Štruktúrované detaily podľa kindu. Kontrakt vynucuje server: "
                     + "result → where, next, artifacts[]; blocker → blocking, needs_human; "
-                    + "handoff → to_handle, context; decision → what, why, applies_to.",
+                    + "handoff → to_handle, context; decision → what, why, applies_to; "
+                    + "approval_request → host, command, reason, risk, rollback, verification "
+                    + "(voliteľný kľúč patch). Kľúče approval_request_comment_id a approval_outcome "
+                    + "ručne nepíš — píše ich len rozhodovací endpoint (WIKI4AI-240), inak 422.",
             example = "{\"where\":\"main\",\"next\":\"review\",\"artifacts\":[\"WIKI4AI-148\"]}")
     private Map<String, Object> payload;
+
+    /**
+     * WIKI4AI-234: the caller's mark that a format finding of the secret guard is a
+     * false alarm (e.g. a comment ABOUT a token format). Null/absent = not marked, so
+     * every comment that used to pass and carries no secret is unaffected. It never
+     * overrides a vault-value match — a comment containing the caller's own vault
+     * secret is refused whatever this field says. Additive field (D-85).
+     */
+    @Schema(description = "Označenie falošného poplachu detektora tajomstiev (WIKI4AI-234). "
+                    + "Nenahrádza zamietnutie hodnoty z vaultu.")
+    private Boolean allowSecretFindings;
 }

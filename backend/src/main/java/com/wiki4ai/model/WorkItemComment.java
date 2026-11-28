@@ -91,8 +91,33 @@ public class WorkItemComment {
     /** A plain note. No required payload fields. */
     public static final String KIND_NOTE = "note";
 
+    /**
+     * A question with a deadline. WIKI4AI-246: the kind exists so that an open question
+     * is a thing that can be listed, not a phrase somebody greps for. Its payload
+     * carries the fallback that applies when the deadline passes unanswered, which is
+     * what makes "the agent never waits forever" a rule instead of a hope.
+     */
+    public static final String KIND_QUESTION = "question";
+
     /** A comment recording a decision and its reason. */
     public static final String KIND_DECISION = "decision";
+
+    /**
+     * WIKI4AI-230: the verdict of a code review. Additive — the six kinds that
+     * existed before keep their meaning and their contracts; nothing here changes
+     * how an existing kind is written, validated or read.
+     */
+    public static final String KIND_REVIEW = "review";
+
+    /**
+     * WIKI4AI-240: a structured request for a change on the host machine (host,
+     * command, reason, risk, rollback, verification). Additive — like {@code review}
+     * before it, no existing kind changes its meaning, contract or read. The payload
+     * contract lives in {@code WorkItemCommentContract}; the Approve/Deny decision is
+     * a separate {@code decision} comment keyed to this one by the payload key
+     * {@code approval_request_comment_id}, never an edit of this row.
+     */
+    public static final String KIND_APPROVAL_REQUEST = "approval_request";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -143,6 +168,14 @@ public class WorkItemComment {
      */
     @Column(name = "payload", columnDefinition = "TEXT")
     private String payload;
+
+    /**
+     * Set on a {@code decision} that answers a {@code question}: the id of the question
+     * being answered. Never set on the question itself — answering appends a row, it
+     * does not rewrite one.
+     */
+    @Column(name = "answers_question_id", updatable = false)
+    private Long answersQuestionId;
 
     /**
      * When it was written. {@code updatable = false} states the same rule the

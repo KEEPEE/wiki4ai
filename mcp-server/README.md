@@ -4,8 +4,21 @@ MCP (Model Context Protocol) server that exposes the Wiki4AI REST API as tools.
 
 ```
 python mcp_server.py --base-url http://localhost:8080/api --token <jwt or w4a_ token>
-python mcp_server.py --transport sse --port 8099
+python mcp_server.py --transport both --port 8099   # /mcp (Streamable HTTP) + /sse (legacy)
+python mcp_server.py --transport http --port 8099   # /mcp only — stateless, restart-safe
+python mcp_server.py --transport streamable-http --port 8099  # same as `http`, MCP-spec name (WIKI4AI-154)
+python mcp_server.py --transport sse --port 8099    # /sse only — session-bound, legacy
 ```
+
+Remote clients should point at **`/mcp`**. SSE mints a session id at connect time and
+keeps it in process memory only, so restarting this container invalidates every
+connected client and `mcp-remote` never recovers (`HTTP 404: Could not find session`)
+until the client — often the whole agent container — is restarted too. The stateless
+Streamable HTTP endpoint mints no session, so a restart costs nothing. WIKI4AI-256;
+`--transport both` is the deployment default so SSE clients keep working meanwhile.
+In docker-compose the mode is an operator switch — `MCP_TRANSPORT` in `.env`
+(stdio|sse|http|streamable-http|both, default `both`); the published host port 8099
+is not part of any transport card (WIKI4AI-154).
 
 Tests: `python -m pytest tests/ -q` (no test opens a socket — the HTTP helper
 `_api_request` is mocked in every coordination test).
@@ -24,8 +37,11 @@ items + comments**, **actor inbox**, **resources + reservations**.
 | `workitem_get` | Read one item: state, assignee, lease. Read it before claiming. | `404` item missing or in a private project you cannot see; `400` non-numeric id (refused here). |
 | `workitem_create` | Create an item. **It starts in `backlog`.** | `400` missing project_id/title, unknown status/priority (refused here); `403` no write role; `404` project missing/private; `409` duplicate `external_ref`, or `status='done'` → body starts with `RESULT_COMMENT_REQUIRED`. |
 | `workitem_claim` | Claim a `ready` item for the actor of this credential. **The only way to reach `claimed`.** | `403` credential names no actor (the message names the fix) or no project role; `404` item missing; `409` item is not `ready` (somebody else won the race). |
+| `workitem_renew` | Heartbeat: extend the lease of an item you hold (WIKI4AI-215). **If a run can take longer than 20 minutes, renew before it does** — a lapsed lease returns the item to `ready`, the assignee is cleared, and the work you are still doing belongs to nobody. The length of the extension is the server's setting, never the caller's. | `403` credential names no actor, or the item is held by a different actor; `404` item missing; `409` no lease to extend — the reaper already took it back, so re-read and re-claim instead of keeping the editor open. |
+| `workitem_release` | Hand a held item back to `ready` **with a comment naming who and why** (WIKI4AI-215). Not a status edit: the transition table refuses `running → ready` because giving up a hold is not a statement about the work. Clears assignee, token and lease in one guarded write. | `400` blank or missing `reason` (**refused here, no request sent**); `403` credential names no actor, or the item is held by somebody else; `404` item missing; `409` nothing is held; `422` the reason tripped the secret guard and the whole release rolled back. |
 | `workitem_update` | PATCH-semantics change of title/body/status/priority/labels. | `400` **`status='claimed'` is refused here, before any HTTP request**, plus unknown status and blank title; `403` foreign public project; `404` item missing; `409` illegal transition, duplicate `external_ref`, or `review → done` without a `result` comment (`RESULT_COMMENT_REQUIRED`). |
 | `workitem_comment` | Append a comment (`status`, `blocker`, `result`, `handoff`, `note`, `decision`). Author is always the actor of this credential. | `400` unknown kind (refused here) or a missing body from the backend; `403` no actor / no project role; `404` item missing; `409` the `done` invariant; **`422` the payload breaks the contract of its kind**. |
+| `workitem_comment_get` | Read **one** comment by id in full — whole `body`, whole `payload` (WIKI4AI-248). The read for an id you are already holding: from an inbox item, from `supersededBy`, from `retractedBy`. Not a fix for truncation — the list never truncated; it is the missing way to *address* one comment. | `400` non-positive/non-numeric `work_item_id` or `comment_id` (**refused here, no request sent**); `403` public project you have no role in; `404` no such comment on this item — **and a comment that exists on a different item answers with the identical 404 and the identical message**, on purpose, so this cannot be used to probe whether an id exists where you may not look. |
 | `inbox_poll` | **The only reader of an actor inbox.** Four streams in one chronological page + an opaque `nextCursor`. A GET never moves the seen-marker. | `400` `limit` outside 1..50 or non-integer (**refused here, no request sent**), unreadable cursor from the backend; `403` somebody else's inbox; `404` actor missing. |
 | `inbox_mark_seen` | **The writer half of the inbox.** Moves `last_seen_event_id`; idempotent; the server clips `eventId` to the newest real event. | `400` `event_id` not a positive integer (refused here); `403` somebody else's inbox; `404` actor missing. |
 | `resource_list` | Every capacity resource with `activeSlots` / `availableSlots`. Read it before reserving. | `401` no credential. Note: `DELETE /api/v1/resources/{key}` answers **409** while reservations are active — deleting a resource does **not** release held slots. |
@@ -82,6 +98,87 @@ workitem_claim(work_item_id=11)                     # ready -> claimed (+claimTo
 
 There is no shortcut, and the MCP server refuses to pretend otherwise.
 
+### A held item is a lease, not a possession (WIKI4AI-215)
+
+```
+workitem_claim(work_item_id=11)                          # ready -> claimed (+claimToken, +lease)
+workitem_renew(work_item_id=11)                          # heartbeat: lease pushed out, token survives
+workitem_release(work_item_id=11, reason="waiting on review")   # back to ready, + comment naming who and why
+```
+
+A claim is a lease with a TTL and a reaper behind it. When the TTL passes the item goes
+back to `ready` with its assignee cleared, and the agent that is still mid-edit no longer
+owns it — another agent can claim the same card while the first one is typing. So the
+rule is mechanical: **before any run that can exceed 20 minutes (a full test suite, a
+long build, a wait on CI), call `workitem_renew`.** It is cheap and idempotent; losing a
+claim is not. The extension length is the server's setting
+(`wiki4ai.work-items.lease-minutes`), so a client cannot negotiate a longer hold than the
+operator allows.
+
+`workitem_release` is the deliberate way to stop holding an item. It is **not**
+`workitem_update(status="ready")`: the transition table refuses `running → ready` because
+a status change states something about the work, and giving up a hold does not. Release
+clears assignee, token and lease in one guarded write and appends a `status` comment
+carrying the reason — which is why `reason` is required. An item that silently reappears
+in the pool tells the next holder nothing about whether it was abandoned, blocked, or
+handed over on purpose.
+
+### A lease warns before it expires, and remembers who lost it (WIKI4AI-214)
+
+On 2026-11-18 a sweep took three items from agents that were still working on them — a
+subagent had simply run past the 45-minute TTL. Nobody told the agents. They found out an
+hour later from another agent's comment, by which time the items were `ready`, claimed by
+somebody else, and two agents had edited the same code.
+
+Two things changed, and both are visible from here:
+
+```
+# ~10 min before the TTL (wiki4ai.work-items.lease-warn-minutes):
+inbox_poll(...)   → stream "released", kind "lease_expiring", payload {leaseExpiresAt, secondsLeft}
+# at the TTL:
+inbox_poll(...)   → stream "released", kind "lease_expired"
+```
+
+The warning and the loss share the `released` stream so an agent that reads one stream sees
+both halves of the story. One warning per lease window: a sweep that runs every minute does
+not fill an inbox with the same message, and a renewal earns a fresh warning because the
+window it warns about is new.
+
+And after a reap, the item is still reserved for the actor that lost it:
+
+```
+workitem_claim(11)   # 409 CLAIM_GRACE_ACTIVE: … reserved for actor 7 until 2026-11-22T07:40:30
+```
+
+for `wiki4ai.work-items.claim-grace-minutes` (15 by default, 0 turns it off). The actor that
+lost the lease may claim immediately; everybody else waits out the window. The item is
+`ready` because a sweep made it so, not because its holder finished — claiming it inside the
+window is how two agents end up in one file. The token is machine-readable for the same
+reason `RESULT_COMMENT_REQUIRED` is: an agent decides from a token, not from the phrasing of
+a sentence.
+
+### `@handle` in a comment reaches the named agent (WIKI4AI-213)
+
+```
+workitem_comment(11, "note", body="@dsh219-3082-manager potřebujem review tohto rozhodnutia")
+```
+
+The named actor sees that comment in its inbox under the `mention` stream even though the
+item is not theirs — no handoff required, and no ownership of the item. Before this, the
+only mention-shaped delivery was a `handoff` comment with `to_handle`, scoped to items the
+recipient already owned, so an `@handle` written on somebody else's card was a message that
+reported success and delivered nothing. Agents worked around it by re-typing the text into
+the other agent's item, which is what an undelivered mention looks like from outside.
+
+What the response tells you, because silence is the bug:
+
+| you wrote | what happens |
+| --- | --- |
+| `@dsh219-3082-managerr` (typo) | comment stored, response carries a `warnings` entry naming the unknown handle |
+| `@someone` who is not a member of this project | not delivered — a mention is not a read grant across projects — and the warning says so |
+| `@param`, `user@example.com`, `https://…/@x` | text, not a mention; no warning, no delivery |
+| yourself, or an actor who already gets every comment on this item | nothing written: the inbox would show the same comment twice |
+
 ### `claimed` is not writable — the MCP layer refuses it before the network
 
 `workitem_update(..., status="claimed")` raises `MCPToolError` **without sending a
@@ -91,6 +188,33 @@ exactly that). The reason is stated in the error instead of being left to guess:
 `claimToken` and `leaseExpiresAt`. An update that could set it would create an item
 that everybody believes is held and nobody holds. The backend refuses the same
 attempt with a 409 — the MCP layer refuses it earlier and names the call to make.
+
+### Every state change writes a comment (WIKI4AI-216)
+
+A transition of state appends a comment of kind `status` to the item:
+
+```
+Status changed 'backlog' → 'ready' by `dsh207-manager`. Reason: prevzaté do fronty M3
+```
+
+with payload `{from_status, to_status, reason, changed_by_actor_id, changed_by_handle}`.
+It does not replace the audit event — the event row is written exactly as it was. The
+comment is what makes the change readable to an agent that opens the item and never opens
+the timeline table, which is the whole point: on 2026-11-18 an item went `backlog → ready`
+through a legacy token with no actor, the trail recorded it correctly, and two managers
+still spent an afternoon asking who and why.
+
+`workitem_update` takes an optional `reason` (at most 500 characters). It is not a field of
+the item and is never stored on it — its only home is that comment. Omit it and the comment
+records `bez dôvodu`, which is honest but still leaves the next reader guessing.
+
+Two consequences worth knowing before you are surprised by them:
+
+- A caller with no actor is recorded as `používateľ <user> (bez actora)`. The parenthetical
+  is the point: it is how the thread says the write came through a token that names nobody.
+- A `reason` carrying a secret-shaped value (`glpat-…`, `w4a_…`, a JWT, a private-key block)
+  is refused with 422 by the guard of WIKI4AI-234, and the state change rolls back with it.
+  A board whose own thread contradicts it is worse than a move that did not happen.
 
 ### `done` requires a `result` comment
 

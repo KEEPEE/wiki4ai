@@ -5,12 +5,12 @@ import com.wiki4ai.dto.ResourceRequestDTO;
 import com.wiki4ai.dto.ReservationDTO;
 import com.wiki4ai.dto.ReservationRequestDTO;
 import com.wiki4ai.exception.BadRequestException;
+import com.wiki4ai.exception.CapacityConflictException;
 import com.wiki4ai.model.Actor;
 import com.wiki4ai.model.Project;
 import com.wiki4ai.model.ProjectActor;
 import com.wiki4ai.model.Reservation;
 import com.wiki4ai.model.Resource;
-import com.wiki4ai.model.Role;
 import com.wiki4ai.model.User;
 import com.wiki4ai.model.WorkItem;
 import com.wiki4ai.repository.ActorRepository;
@@ -45,12 +45,22 @@ import java.util.List;
  * {@code ProjectActorService.hasAtLeast} cannot be applied to the resource itself. The
  * existing primitives are reused instead of inventing a fourth role table:
  * <ul>
- *   <li><b>create / update / delete a resource</b> → an <b>ADMIN user</b>
- *       ({@code users.role = 'ADMIN'}) <b>or</b> a verified credential whose token carries
- *       the {@code admin} scope ({@link ApiTokenService#SCOPE_ADMIN}). That scope is the
- *       project's existing "administrative" primitive and, by {@code ApiTokenService}'s own
- *       rule, can never be granted to a token bound to an agent actor — so capacity
- *       management stays a human/admin decision, which is the intent of a global ledger.
+ *   <li><b>create / update / delete a resource</b> → an <b>ADMIN user on a credential
+ *       that may carry the role</b> ({@code users.role = 'ADMIN'} <b>and</b> a human
+ *       session or an {@code admin}-scope token — {@link EffectiveAdmin#mayActAsAdmin},
+ *       WIKI4AI-141) <b>or</b> a verified credential whose token carries
+ *       the {@code admin} scope ({@link ApiTokenService#SCOPE_ADMIN}) <b>or its
+ *       resource-family reduction {@code admin:resources}</b>
+ *       ({@link ApiTokenService#SCOPE_ADMIN_RESOURCES}, WIKI4AI-140). Before 141 the
+ *       role branch alone let a {@code read}+{@code write} token inherit its owner's
+ *       ADMIN role here — the 264 pattern the director named on MR !160; the role
+ *       branch now means what the credential carrying it is worth, and the ladder
+ *       branch (a grant of the credential itself) is untouched. The full
+ *       scope is the project's "administrative" primitive and, by {@code ApiTokenService}'s
+ *       own rule, can never be granted to a token bound to an agent actor; {@code
+ *       admin:resources} is the grant such a token <i>can</i> carry, which is exactly
+ *       why the card added it — capacity management stays a deliberate decision made at
+ *       token-issue time, now without handing out the whole of {@code admin}.
  *       A new global role concept would be a bigger idea than this story asks for.</li>
  *   <li><b>reserve</b> → the caller must act <b>as an actor</b>: the id resolved from the
  *       verified credential ({@link RequestActorResolver}) must exist and not be archived.
@@ -59,11 +69,15 @@ import java.util.List;
  *       their own — gets 403. When the reservation names a work item, the caller must
  *       additionally have write access to that item's project, decided by exactly the
  *       rule {@code WorkItemService} uses: project owner, ADMIN user, or an actor with at
- *       least the {@code worker} role there.</li>
+ *       least the {@code worker} role there. {@code admin:resources} grants nothing here:
+ *       holding capacity is not managing the ledger (WIKI4AI-140, unchanged).</li>
  *   <li><b>read</b> resources and reservations → any authenticated caller. The ledger is
  *       operational information, not private content; nothing here is scoped to an owner.</li>
  *   <li><b>release</b> → the actor that holds the reservation, or an ADMIN user / an
- *       {@code admin}-scope token (an operator must be able to free a stuck slot).</li>
+ *       {@code admin}-scope token (an operator must be able to free a stuck slot).
+ *       {@code admin:resources} does not substitute for {@code admin} here — releasing
+ *       someone else's slot is an operator act over the reservations, not a resource
+ *       declaration (WIKI4AI-140, unchanged).</li>
  * </ul>
  *
  * <h2>The invariant</h2>
@@ -90,6 +104,7 @@ public class ResourceService {
     private final WorkItemRepository workItemRepository;
     private final ProjectActorService projectActorService;
     private final RequestActorResolver requestActorResolver;
+    private final EffectiveAdmin effectiveAdmin;
 
     public ResourceService(ResourceRepository resourceRepository,
                            ReservationRepository reservationRepository,
@@ -99,6 +114,7 @@ public class ResourceService {
                            WorkItemRepository workItemRepository,
                            ProjectActorService projectActorService,
                            RequestActorResolver requestActorResolver,
+                           EffectiveAdmin effectiveAdmin,
                            @Value("${wiki4ai.resources.reservation-ttl-minutes:60}") int reservationTtlMinutes) {
         this.resourceRepository = resourceRepository;
         this.reservationRepository = reservationRepository;
@@ -108,6 +124,7 @@ public class ResourceService {
         this.workItemRepository = workItemRepository;
         this.projectActorService = projectActorService;
         this.requestActorResolver = requestActorResolver;
+        this.effectiveAdmin = effectiveAdmin;
         this.reservationTtlMinutes = reservationTtlMinutes;
     }
 
@@ -288,8 +305,13 @@ public class ResourceService {
                 throw new IllegalArgumentException("Resource '" + resourceKey + "' is disabled");
             }
             int available = current.availableSlots();
-            throw new IllegalArgumentException("Insufficient capacity on resource '" + resourceKey
-                    + "': requested " + slots + ", available " + available);
+            // WIKI4AI-219: the sentence is word for word the one this branch always
+            // threw (D-85 — an existing response text is added to, never edited). What
+            // is new is the structured carrier, so the caller can be told WHO holds the
+            // capacity and UNTIL when instead of only that there is not enough of it.
+            throw new CapacityConflictException("Insufficient capacity on resource '" + resourceKey
+                    + "': requested " + slots + ", available " + available,
+                    resourceKey, slots, available, liveHolders(current.getId()));
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -311,6 +333,39 @@ public class ResourceService {
                 slots, resourceKey, actorId, probe.getActiveSlots(), after.getActiveSlots());
 
         return toDTO(saved, resourceKey);
+    }
+
+    /**
+     * The live holdings of one resource, as the 409 body names them (WIKI4AI-219).
+     * <p>
+     * "Live" is {@code releasedAt IS NULL}, not "not yet expired": a reservation whose
+     * {@code expiresAt} has passed still occupies {@code active_slots} until the TTL
+     * reaper takes it back, and the caller has to be told about the capacity that is
+     * actually gone, not about the capacity a clock says should be back. An expiry in
+     * the past is therefore a legitimate value here — it means "free very soon, without
+     * anyone being asked".
+     * <p>
+     * Read-only and after the failed UPDATE, so a refused reservation writes nothing:
+     * this is the answer to "who is in my way", not a second attempt at the ledger.
+     * The handle is resolved from the actor registry; a holding whose actor row is gone
+     * is still reported with its id and its slots, because the capacity it holds is
+     * real even when its owner is not.
+     */
+    private List<CapacityConflictException.Holder> liveHolders(Long resourceId) {
+        List<Reservation> live =
+                reservationRepository.findByResourceIdAndReleasedAtIsNullOrderByExpiresAtAsc(resourceId);
+        List<CapacityConflictException.Holder> holders = new ArrayList<>();
+        for (Reservation reservation : live) {
+            Long actorId = reservation.getActorId();
+            String handle = actorId == null ? null
+                    : actorRepository.findById(actorId).map(Actor::getHandle).orElse(null);
+            holders.add(new CapacityConflictException.Holder(
+                    actorId,
+                    handle,
+                    reservation.getSlots() == null ? Reservation.DEFAULT_SLOTS : reservation.getSlots(),
+                    reservation.getExpiresAt()));
+        }
+        return holders;
     }
 
     // ── Release (WIKI4AI-157) ─────────────────────────────────────────────────
@@ -395,20 +450,27 @@ public class ResourceService {
     // ── Access rules ──────────────────────────────────────────────────────────
 
     /**
-     * Who may change the ledger itself: an ADMIN user, or a credential whose token carries
-     * the {@code admin} scope. See the class Javadoc for why these two and nothing else.
+     * Who may change the ledger itself: an ADMIN user whose credential may carry the role
+     * (WIKI4AI-141 — a human session or an {@code admin}-scope token, never a
+     * {@code read}/{@code write} token that merely belongs to an administrator), or a
+     * credential whose token carries the {@code admin} scope or its resource-family
+     * reduction {@code admin:resources} (WIKI4AI-140). See the class Javadoc for why
+     * these and nothing else.
      */
     private void requireResourceAdmin(String username, String action) {
         User user = resolveUser(username);
-        if (user != null && user.getRole() == Role.ADMIN) {
+        if (effectiveAdmin.mayActAsAdmin(user)) {
             return;
         }
-        if (requestActorResolver.currentIdentity().scopes().contains(ApiTokenService.SCOPE_ADMIN)) {
+        List<String> scopes = requestActorResolver.currentIdentity().scopes();
+        if (scopes.contains(ApiTokenService.SCOPE_ADMIN)
+                || scopes.contains(ApiTokenService.SCOPE_ADMIN_RESOURCES)) {
             return;
         }
         throw new AccessDeniedException("You can only " + action
                 + " resources as an ADMIN user or with a token that carries the '"
-                + ApiTokenService.SCOPE_ADMIN + "' scope");
+                + ApiTokenService.SCOPE_ADMIN + "' or '"
+                + ApiTokenService.SCOPE_ADMIN_RESOURCES + "' scope");
     }
 
     /**
@@ -447,7 +509,7 @@ public class ResourceService {
         User user = resolveUser(username);
         boolean isOwner = user != null && project.getOwner() != null
                 && user.getId() != null && user.getId().equals(project.getOwner().getId());
-        boolean isAdmin = user != null && user.getRole() == Role.ADMIN;
+        boolean isAdmin = effectiveAdmin.mayActAsAdmin(user);
         if (isOwner || isAdmin || projectActorService.hasAtLeast(project.getId(), actorId, ProjectActor.ROLE_WORKER)) {
             return;
         }
@@ -459,7 +521,7 @@ public class ResourceService {
     /** The holder may release its own holding; an operator may release anybody's. */
     private void requireReleaseAccess(Reservation reservation, String username) {
         User user = resolveUser(username);
-        if (user != null && user.getRole() == Role.ADMIN) {
+        if (effectiveAdmin.mayActAsAdmin(user)) {
             return;
         }
         if (requestActorResolver.currentIdentity().scopes().contains(ApiTokenService.SCOPE_ADMIN)) {

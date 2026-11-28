@@ -24,6 +24,11 @@ import java.util.List;
  * things happened, what a poller needs is a position in each stream. Merging the streams
  * by {@code id} would order a work item against a comment by two numbers that count
  * unrelated things.
+ * <p>
+ * WIKI4AI-245 groups that chronological list before it is returned — directives first,
+ * then questions, then the rest — and the grouping is a property of the list only. The
+ * cursor is untouched by it: it is still one keyset position per stream, advanced over the
+ * rows scanned. Reordering what a page shows cannot skip a row or rewind a stream.
  */
 @Data
 @NoArgsConstructor
@@ -45,4 +50,31 @@ public class InboxResponseDTO {
 
     @Schema(description = "Pocet poloziek v tejto odpovedi (sucet cez styri prudy)")
     private int totalElements;
+
+    /**
+     * WIKI4AI-245: koľko položiek stránka <b>neukázala</b>, lebo ich nahradila novšia
+     * správa — buď ju menuje kľúč {@code supersedes} (245) alebo starší
+     * {@code supersedes_comment_id} (243, ten istý koncept v jednoduchej forme), alebo je
+     * staršia ako direktíva {@code resets_queue} toho istého autora. Oba kľúče sú jeden
+     * koncept a padajú do jedného počítadla.
+     *
+     * <p>Pribúda <b>len keď je čo hlásiť</b>: {@code Integer} a {@code NON_NULL} znamenajú,
+     * že stránka, ktorá nič nevynechala, má presne štyri kľúče ako pred touto kartou.
+     * D-85 dovoľuje pridávať, ale existujúci test
+     * ({@code WorkItemCommentRetractIntegrationTest#inboxResponseShapeIsUnchanged}) drží
+     * presnú množinu kľúčov odpovede — a presne to je dôvod, prečo nulová hodnota nie je
+     * {@code 0}, ale nepritomnosť poľa.
+     */
+    @Schema(description = "Pocet poloziek, ktore stranka vynechala ako nahradene"
+            + " (supersedes / supersedes_comment_id / resets_queue). Nepritomne = nic nebolo"
+            + " nahradene.", example = "3")
+    private Integer supersededCount;
+
+    /**
+     * WIKI4AI-245: koľko položiek stránka neukázala, lebo ich {@code expires_at} už
+     * uplynul. Rovnaké pravidlo prírastkovosti ako {@link #supersededCount}.
+     */
+    @Schema(description = "Pocet poloziek, ktore stranka vynechala ako expirovane"
+            + " (expires_at v minulosti). Nepritomne = nic neexpirovalo.", example = "1")
+    private Integer expiredCount;
 }

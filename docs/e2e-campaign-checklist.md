@@ -1,6 +1,6 @@
 # Wiki4AI — E2E kontrolný list kampane (epik WIKI4AI-182)
 
-Finálny E2E presvit dev inštancie http://192.168.77.219:3016/ po kampaňovej
+Finálny E2E presvit dev inštancie http://192.0.2.219:3016/ po kampaňovej
 zmene. Scenáre sú overené v jednotlivých story (komentáre + prílohy v Jire);
 manager robí finálne screenshoty sám a dopĺňa ich ako prílohy na WIKI4AI-188.
 

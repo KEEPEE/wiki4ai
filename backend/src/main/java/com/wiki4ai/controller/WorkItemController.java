@@ -3,7 +3,9 @@ package com.wiki4ai.controller;
 import com.wiki4ai.dto.WorkItemClaimDTO;
 import com.wiki4ai.dto.WorkItemDTO;
 import com.wiki4ai.dto.WorkItemLeaseRequestDTO;
+import com.wiki4ai.dto.WorkItemReleaseRequestDTO;
 import com.wiki4ai.dto.WorkItemRequestDTO;
+import com.wiki4ai.service.WorkItemReleaseService;
 import com.wiki4ai.service.WorkItemService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -42,6 +44,7 @@ import java.util.List;
 public class WorkItemController {
 
     private final WorkItemService workItemService;
+    private final WorkItemReleaseService workItemReleaseService;
 
     /**
      * Current authenticated username from the SecurityContext, "anonymous" when
@@ -141,11 +144,19 @@ public class WorkItemController {
             "Atomicky si vyber ready work item pre actora daného credentialu. Prebeh: vyhráva ten, "
                     + "kto ako prvý zmení riadok; ostatní dostanú 409. Claim na item, ktorý nie je "
                     + "'ready', → 409. Credential bez actora (legacy JWT bez human actora) → 403, "
-                    + "nie 500. Vráti claimToken, leaseExpiresAt a assigneeActorId.")
+                    + "nie 500. Vráti claimToken, leaseExpiresAt a assigneeActorId. "
+                    + "WIKI4AI-251: claim sa hodnotí aj na pláne okna — ak oknu aktéra alebo zdroja, "
+                    + "na ktorý je item viazaný nezrušenou rezerváciou, ostáva pod prah "
+                    + "wiki4ai.availability.window-closing-minutes (default 15 min, vrátane hrany), "
+                    + "odpoveď je 409 s tokenom WINDOW_CLOSING v správe a menuje najskoršie "
+                    + "zatvárajúce sa okno. Bez okna sa negatuje: configured=false znamená "
+                    + "'okolo hodiny'. Predĺžiť sa dá POST /api/v1/actors/{id}/override.")
     @ApiResponse(responseCode = "200", description = "Claim úspešný")
     @ApiResponse(responseCode = "403", description = "Credential nema actor, alebo nemáš právo na tento projekt")
     @ApiResponse(responseCode = "404", description = "Work item neexistuje (alebo je v cudzom súkromnom projekte)")
-    @ApiResponse(responseCode = "409", description = "Item uz nie je 'ready' (niekto iny ho uz claimol)")
+    @ApiResponse(responseCode = "409", description =
+            "Item uz nie je 'ready' (niekto iny ho uz claimol), alebo WINDOW_CLOSING: "
+                    + "okno aktéra či zdroja sa zatvára v prahu")
     @PostMapping("/{id}/claim")
     public ResponseEntity<WorkItemClaimDTO> claimWorkItem(
             @Parameter(description = "ID work itemu") @PathVariable Long id) {
@@ -169,4 +180,26 @@ public class WorkItemController {
         String claimToken = (dto == null) ? null : dto.getClaimToken();
         return ResponseEntity.ok(workItemService.extendLease(id, claimToken, getCurrentUsername()));
     }
-}
+
+    @Operation(summary = "Uvoľnenie work itemu držiteľom", description =
+            "Držiteľ vráti work item do 'ready' a zapíše sa o tom komentár s dôvodom (WIKI4AI-215). "
+                    + "Nie je to zmena stavu: beží sa mimo prechodovej tabuľky, lebo 'running' -> 'ready' "
+                    + "nie je tvrdenie o práci ale o držaní. Prácu to nedokončí ani nezruší. "
+                    + "Držiteľ je actor overeného credentialu; reason je povinný (400 bez neho). "
+                    + "Cudzí item -> 403, item sa nikým nedrží -> 409.")
+      @ApiResponse(responseCode = "200", description = "Uvoľnené; návratom je prázdna claim trojica")
+      @ApiResponse(responseCode = "400", description = "Chýba reason (alebo je prázdny)")
+      @ApiResponse(responseCode = "403", description = "Credential nema actor, alebo item nedrzis ty")
+      @ApiResponse(responseCode = "404", description = "Work item neexistuje (alebo je v cudzom súkromnom projekte)")
+      @ApiResponse(responseCode = "409", description = "Item sa nedrzi (nie je claimed/running, alebo ho medčas vzal reaper)")
+      @PostMapping("/{id}/release")
+      public ResponseEntity<WorkItemClaimDTO> releaseWorkItem(
+              @Parameter(description = "ID work itemu") @PathVariable Long id,
+              @Valid @RequestBody(required = false) WorkItemReleaseRequestDTO dto) {
+          // required = false on purpose: with a required body Spring would answer its own
+          // 400 about a missing body, and the caller would never read the sentence that
+          // explains that a release without a reason is what is wrong here.
+          String reason = (dto == null) ? null : dto.getReason();
+          return ResponseEntity.ok(workItemReleaseService.release(id, reason, getCurrentUsername()));
+      }
+  }

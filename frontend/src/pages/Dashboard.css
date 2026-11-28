@@ -580,7 +580,7 @@
 
 .subproject-row:hover {
   background: var(--glass-strong);
-  box-shadow: 0 0 12px rgba(124, 92, 255, 0.15);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 15%, transparent);
 }
 
 .subproject-icon {

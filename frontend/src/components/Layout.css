@@ -72,6 +72,30 @@
   transition: background var(--transition-slow), border-color var(--transition-slow);
 }
 
+/* --- kotva nesmie zmiznúť pod bar (WIKI4AI-205) ---------------------------
+ * `.navbar` je `position: sticky; top: 0`, teda pri skrolovaní sedí v hornom
+ * okraji scrollportu. Fragmentová navigácia (`#nadpis`, skip link) aj
+ * `scrollIntoView()` zarazia cieľ na horný okraj viewportu — čiže POD bar —
+ * a nadpis sa číta prepolený. `scroll-padding-top` na koreňovom scrolleri
+ * posunie zarovnanie kotvy o výšku baru, bez zásahu do sticky pozície a bez
+ * `padding-top` na `.main-content` (ten by spravil duplicitný scroll —
+ * pozri poznámku v hlavičke súboru).
+ *
+ * Hodnota nie je konštanta: `--w4a-nav-height` meria `Layout.tsx` z
+ * `main > header` cez ResizeObserver, takže offset drží krok s výškou baru,
+ * ktorá sa mení s breakpointmi (1200 / 900 px, `flex-wrap`) aj s obsahom
+ * topbaru. Fallback `0px` = správanie pred fixom, nie hádané číslo.
+ *
+ * Prečo `scroll-padding` a nie `scroll-margin-top` na nadpisoch: oboje sa
+ * sčítava (dvojnásobný offset) a `scroll-margin` by vyžadoval výčet cieľov
+ * naprieč 32 kaskádových CSS. `scroll-padding` je jedna deklarácia na
+ * scrollporte a platí pre fragment, `scrollIntoView()` aj radovú
+ * (klávesovú) navigáciu — tá sa tým posúva rovnakým smerom, teda žiadna
+ * regresia. */
+html {
+  scroll-padding-top: var(--w4a-nav-height, 0px);
+}
+
 /* Tenká svetelná hrana hore = sklo (glass recept z predlohy) */
 .navbar-topline {
   position: absolute;

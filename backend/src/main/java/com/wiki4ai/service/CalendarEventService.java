@@ -100,7 +100,9 @@ public class CalendarEventService {
     public List<CalendarEventDTO> listEvents(LocalDate from, LocalDate to, String typeFilter,
                                              boolean mine, String username) {
         User user = resolveUser(username);
-        boolean admin = user != null && user.getRole() == Role.ADMIN;
+        // WIKI4AI-141: the ADMIN half of visibility runs through EffectiveAdmin — an
+        // agent token of an ADMIN owner without the admin scope no longer sees all.
+        boolean admin = effectiveAdmin.mayActAsAdmin(user);
 
         if (from == null || to == null) {
             YearMonth current = YearMonth.now();
@@ -258,7 +260,7 @@ public class CalendarEventService {
         }
         boolean isOwner = user != null && user.getId() != null
                 && user.getId().equals(event.getCreator().getId());
-        boolean isAdmin = user != null && user.getRole() == Role.ADMIN;
+        boolean isAdmin = effectiveAdmin.mayActAsAdmin(user);
         if (!isOwner && !isAdmin) {
             throw new EntityNotFoundException("Calendar event not found with id: " + event.getId());
         }
@@ -273,7 +275,7 @@ public class CalendarEventService {
      */
     private void checkOwnership(CalendarEvent event, User user, String action) {
         boolean isOwner = user.getId() != null && user.getId().equals(event.getCreator().getId());
-        boolean isAdmin = user.getRole() == Role.ADMIN;
+        boolean isAdmin = effectiveAdmin.mayActAsAdmin(user);
         if (isOwner || isAdmin) {
             return;
         }

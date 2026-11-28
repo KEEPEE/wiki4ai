@@ -41,11 +41,21 @@ import java.util.Optional;
  * each had its own wording of the same question. Four definitions drift; the drift is
  * what produced this bug in the first place. One component, one rule, one message.
  *
- * <p><b>What is deliberately not changed here.</b> {@code ResourceService} already had a
- * scope-aware check of its own ({@code requireResourceAdmin}: ADMIN role <i>or</i>
- * {@code admin} scope). It is more permissive than this rule, and it is the one place
- * that was already considering scopes, so it is left as it is rather than silently
- * tightened inside a commit whose job is to make the other four agree.
+ * <p><b>WIKI4AI-141 — the rule now reaches the rest of the gates.</b> When this class
+ * landed, the resource family ({@code requireResourceAdmin} in the three resource
+ * services) and a long tail of owner-or-ADMIN gates (project/document/calendar visibility,
+ * actor ownership, work-item writes, queue and stack management, inbox and feed access,
+ * token-to-actor binding) still asked only {@code user.getRole() == Role.ADMIN}. Every
+ * one of those is an ADMIN-role branch an agent token inherits from its owner: all
+ * {@code w4a_} tokens belong to a user account, so when that account is ADMIN, a token
+ * carrying only {@code read}+{@code write} walked straight through the role branch —
+ * the same shape as the 264 hole the director named on MR !160. The fix is this class:
+ * the role branch of an authorization decision is worth what the credential carrying it
+ * is worth. {@link #mayActAsAdmin(User)} is the one call every such gate now makes, and
+ * the resource family keeps its own extra ladder rung ({@code admin:resources},
+ * WIKI4AI-140) beside it. Data and business uses of the role — the bootstrap admin,
+ * user administration, roles in DTOs — are not authorization branches and stay as they
+ * were.
  *
  * <p><b>Deployment impact.</b> Tokens default to {@code read}+{@code write}, so an
  * existing administrator's ordinary token now gets 403 on administrative endpoints instead
@@ -140,6 +150,49 @@ public class EffectiveAdmin {
         }
         List<String> scopes = token.get().scopes() != null ? token.get().scopes() : List.of();
         return scopes.contains(ApiTokenService.SCOPE_ADMIN);
+    }
+
+    /**
+     * Whether this request arrived as a <b>human session</b> — authenticated without an
+     * API token (WIKI4AI-141).
+     * <p>
+     * A signed-in JWT carries no {@link ApiTokenAuthenticationDetails}; a {@code w4a_}
+     * token always does. That is the whole distinction, and it is the question the
+     * director asked for on MR !160: an ADMIN-role branch of an authorization decision
+     * speaks about the <i>account</i>, and an account's authority travels to a request
+     * only through the credential the request presented. Where a gate has no scope
+     * ladder of its own, ask {@link #mayActAsAdmin(User)} rather than this — the ladder
+     * cases (a token explicitly granted {@code admin}, or the resource family's
+     * {@code admin:resources}) belong to the gate that owns them.
+     *
+     * @return true when no API token backs this request
+     */
+    public boolean isHumanSession() {
+        return currentApiToken().isEmpty();
+    }
+
+    /**
+     * The ADMIN-role branch of an authorization decision, decided once (WIKI4AI-141).
+     * <p>
+     * True when the account behind {@code user} has the ADMIN role <b>and</b> the
+     * credential of the current request may carry that authority
+     * ({@link #credentialMayCarryAdmin()}): a human session, or a token that declares
+     * the {@code admin} scope. For a human caller this is exactly the old
+     * {@code user.getRole() == Role.ADMIN}; for a token it is that check minus the
+     * inheritance the 264 review named — a {@code read}+{@code write} token belonging
+     * to an administrator no longer reads as an administrator.
+     * <p>
+     * Takes the already-loaded entity because every gate here has it; unlike
+     * {@link #check(String)} this does no second lookup. Gates with their own scope
+     * ladder (the resource family's {@code admin} / {@code admin:resources}) keep the
+     * ladder as a separate branch beside this one — a ladder branch is a grant of the
+     * credential itself and never needed the role at all.
+     *
+     * @param user the caller's account, or null for an anonymous/unresolvable caller
+     * @return true when this request may use the caller's ADMIN role
+     */
+    public boolean mayActAsAdmin(User user) {
+        return user != null && user.getRole() == Role.ADMIN && credentialMayCarryAdmin();
     }
 
     /**

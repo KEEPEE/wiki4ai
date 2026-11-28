@@ -6,6 +6,10 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import com.wiki4ai.util.Times;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+
 
 /**
  * Data Transfer Object for Project entity.
@@ -68,7 +72,37 @@ public class ProjectDTO {
      */
     private int sortOrder;
 
+    /**
+     * D-99: whether this project blocks a change whose branch is behind main. Read here;
+     * written by the project update. Primitive rather than Boolean because it always has a
+     * value — the column is NOT NULL with a default of false.
+     */
+    private boolean requireUpToDateBase;
+
     private java.time.LocalDateTime createdAt;
 
     private java.time.LocalDateTime updatedAt;
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code createdAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getCreatedAtUtc() {
+        return Times.utc(this.createdAt);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code updatedAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getUpdatedAtUtc() {
+        return Times.utc(this.updatedAt);
+    }
+
 }

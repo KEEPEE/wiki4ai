@@ -45,6 +45,29 @@ import java.util.function.Supplier;
  * A token with no scopes can read nothing and change nothing — an empty scope list is
  * read as "nothing granted", never as "everything".
  *
+ * <p><b>The narrowed rung (WIKI4AI-140).</b> {@code admin:resources} is a reduction of
+ * {@code admin} over one family, not a fourth verb. On the resource-management paths —
+ * the ledger's create/update/delete and a resource's availability, override and actions,
+ * the endpoints whose service-level rule is "ADMIN user or admin-scope token" — it
+ * satisfies the mutation gate the way {@code write} does, and no further: it opens no
+ * GET (reads still ask {@code read}; the grant is about managing, and an operator who
+ * wants reads issues {@code read} too), it opens no other mutating path, and it does not
+ * reach the reservation rules ({@code reserve} needs an actor and {@code write},
+ * {@code release} keeps holder-or-ADMIN-or-full-admin). The ladder stays ladder-aware:
+ * full {@code admin} short-circuits everything as before, so the new scope narrows
+ * nothing that already worked. Passing this gate is not the whole answer on those paths:
+ * the service behind them re-decides with the same scope pair, so a {@code write}-only
+ * token still gets its 403 from {@code requireResourceAdmin} — the gate only stops
+ * refusing a token that was explicitly granted the family.
+ *
+ * <p><b>Why the path test lives here and not in annotations.</b> Same argument as the
+ * manager itself: one rule, visible in one place, that cannot be forgotten on the next
+ * endpoint. The path set is spelled out segment by segment below and mirrors exactly
+ * the endpoints {@code ResourceService}, {@code ResourceAvailabilityService} and
+ * {@code ResourceActionService} gate with {@code requireResourceAdmin}; anything deeper
+ * or unlisted ({@code /reserve}, {@code /action-results}, {@code /schedule/next}) keeps
+ * the plain verb rule.
+ *
  * <p><b>Denials carry a reason.</b> {@link AuthorizationDecision} has no field for one,
  * and a bare 403 tells an agent nothing about which scope to ask for, so the manager
  * leaves the reason on the request under {@link #DENIAL_REASON_ATTRIBUTE} and the access
@@ -107,8 +130,67 @@ public class ApiTokenScopeAuthorizationManager
         if (scopes.contains(com.wiki4ai.service.ApiTokenService.SCOPE_WRITE)) {
             return new AuthorizationDecision(true);
         }
-        return deny(context.getRequest(), method,
-                com.wiki4ai.service.ApiTokenService.SCOPE_WRITE, scopes);
+
+        // WIKI4AI-140: on the resource-management paths the narrowed grant
+        // admin:resources satisfies the verb gate too. The service behind the path
+        // re-decides with the same pair (admin or admin:resources), so this cannot
+        // admit anything the service would not itself admit; it only stops the gate
+        // from refusing, with a "write" message, a token that was granted the family.
+        boolean resourceManagement = isResourceManagementPath(context.getRequest());
+        if (resourceManagement
+                && scopes.contains(com.wiki4ai.service.ApiTokenService.SCOPE_ADMIN_RESOURCES)) {
+            return new AuthorizationDecision(true);
+        }
+
+        // On those paths the honest remedy is the family grant, not "write": a
+        // write-only token passes the gate but is refused by the service, so telling
+        // a caller without it to ask for "write" would send them in circles.
+        String requiredScope = resourceManagement
+                ? com.wiki4ai.service.ApiTokenService.SCOPE_ADMIN_RESOURCES
+                : com.wiki4ai.service.ApiTokenService.SCOPE_WRITE;
+        return deny(context.getRequest(), method, requiredScope, scopes);
+    }
+
+    /**
+     * Whether this request addresses one of the resource-management endpoints of
+     * WIKI4AI-140 — the endpoints whose service rule is "ADMIN user or admin-scope
+     * token": {@code POST /api/v1/resources}, {@code PUT|DELETE /api/v1/resources/{key}},
+     * {@code PUT …/{key}/availability}, {@code POST …/{key}/override},
+     * {@code PUT …/{key}/actions}.
+     *
+     * <p>Segment-by-segment, and deliberately narrow: {@code /reserve},
+     * {@code /action-results}, {@code /reservations}, {@code /schedule/next} and
+     * {@code /due-actions} are not here — reservations and adapter reports keep their
+     * own rules, and the safe methods never consult this test. The single-segment
+     * {@code {key}} mirrors Spring's own path-variable matching: a key containing a
+     * slash is not addressable under these mappings either, so a deeper path is simply
+     * not a resource-management endpoint.
+     */
+    static boolean isResourceManagementPath(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        String contextPath = request.getContextPath();
+        if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
+            path = path.substring(contextPath.length());
+        }
+        if (path.length() > 1 && path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        if (path.equals("/api/v1/resources")) {
+            return true;
+        }
+        if (!path.startsWith("/api/v1/resources/")) {
+            return false;
+        }
+        String rest = path.substring("/api/v1/resources/".length());
+        int slash = rest.indexOf('/');
+        if (slash < 0) {
+            return true; // /api/v1/resources/{key}
+        }
+        String sub = rest.substring(slash + 1);
+        if (sub.indexOf('/') >= 0) {
+            return false;
+        }
+        return sub.equals("availability") || sub.equals("override") || sub.equals("actions");
     }
 
     /**

@@ -48,13 +48,23 @@ public class IntegrityService {
     private final ApiTokenRepository apiTokenRepository;
     private final RefreshTokenRepository refreshTokenRepository;
 
+    /**
+     * WIKI4AI-141: this gate checked only the account's role, so a {@code read}- or
+     * {@code write}-scope token of an ADMIN owner could pull the whole integrity report
+     * — the cross-table dump (users, tokens, vault metadata) the 264 review named. It
+     * now asks {@link EffectiveAdmin#requireCredentialMayCarryAdmin()} like
+     * {@code AdminService}, {@code MigrationService} and {@code EmbeddingService} do.
+     */
+    private final EffectiveAdmin effectiveAdmin;
+
     public IntegrityService(UserRepository userRepository,
                             ProjectRepository projectRepository,
                             DocumentRepository documentRepository,
                             ProjectPermissionRepository projectPermissionRepository,
                             VaultEntryRepository vaultEntryRepository,
                             ApiTokenRepository apiTokenRepository,
-                            RefreshTokenRepository refreshTokenRepository) {
+                            RefreshTokenRepository refreshTokenRepository,
+                            EffectiveAdmin effectiveAdmin) {
         this.userRepository = userRepository;
         this.projectRepository = projectRepository;
         this.documentRepository = documentRepository;
@@ -62,9 +72,13 @@ public class IntegrityService {
         this.vaultEntryRepository = vaultEntryRepository;
         this.apiTokenRepository = apiTokenRepository;
         this.refreshTokenRepository = refreshTokenRepository;
+        this.effectiveAdmin = effectiveAdmin;
     }
 
-    /** Verify the caller has the ADMIN role (same pattern as AdminService/EmbeddingService). */
+    /**
+     * Verify the caller has the ADMIN role and a credential that may carry it
+     * (WIKI4AI-141 — same pattern as AdminService/EmbeddingService/MigrationService).
+     */
     public void verifyAdminRole() {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication == null || authentication.getName() == null
@@ -77,6 +91,7 @@ public class IntegrityService {
         if (currentUser.getRole() != Role.ADMIN) {
             throw new SecurityException("Admin access required. Current role: " + currentUser.getRole());
         }
+        effectiveAdmin.requireCredentialMayCarryAdmin();
     }
 
     /** Admin-facing integrity report (verifies ADMIN role first). */

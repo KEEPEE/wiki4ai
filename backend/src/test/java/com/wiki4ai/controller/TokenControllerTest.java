@@ -526,4 +526,68 @@ class TokenControllerTest {
             assertThat(PLAINTEXT).startsWith(ApiToken.HASHED_TOKEN_PREFIX + PREFIX);
         }
     }
+
+    // ── POST /api/v1/tokens/exchange (WIKI4AI-253) ────────────────────────────
+
+    @Nested
+    @DisplayName("POST /api/v1/tokens/exchange")
+    class ExchangeLegacyToken {
+
+        /** A stand-in for a legacy named token: the caller presents it in the header. */
+        private static final String LEGACY_HEADER = "Bearer demo-legacy-named-jwt-value";
+
+        @Test
+        @DisplayName("200 with the new plaintext — returned here and nowhere else")
+        void exchangeReturnsNewTokenOnce() throws Exception {
+            given(apiTokenService.exchangeLegacyToken(anyString(), anyString()))
+                    .willReturn(java.util.Optional.of(created(42L, "Agent", PLAINTEXT)));
+
+            mockMvc.perform(post("/api/v1/tokens/exchange")
+                            .header("Authorization", LEGACY_HEADER))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.token").value(PLAINTEXT))
+                    .andExpect(jsonPath("$.metadata.name").value("Agent"))
+                    .andExpect(jsonPath("$.metadata.id").value(42));
+        }
+
+        @Test
+        @DisplayName("401 when the presented credential is not a registered legacy token")
+        void unknownCredentialIsOneIndistinguishable401() throws Exception {
+            given(apiTokenService.exchangeLegacyToken(any(), any()))
+                    .willReturn(java.util.Optional.empty());
+
+            mockMvc.perform(post("/api/v1/tokens/exchange")
+                            .header("Authorization", "Bearer demo-not-a-registered-token"))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.error").value("Invalid or expired JWT token"));
+        }
+
+        @Test
+        @DisplayName("401 with no Authorization header at all")
+        void missingHeaderIs401() throws Exception {
+            given(apiTokenService.exchangeLegacyToken(any(), any()))
+                    .willReturn(java.util.Optional.empty());
+
+            mockMvc.perform(post("/api/v1/tokens/exchange"))
+                    .andExpect(status().isUnauthorized());
+        }
+
+        @Test
+        @DisplayName("403 for a w4a_ caller — a token may not mint tokens")
+        void apiTokenCallerIsRefused() throws Exception {
+            UsernamePasswordAuthenticationToken asApiToken =
+                    new UsernamePasswordAuthenticationToken(ALICE, null, List.of());
+            asApiToken.setDetails(new com.wiki4ai.config.JwtAuthenticationFilter.ApiTokenAuthenticationDetails(
+                    7L, 1L, null, List.of(ApiTokenService.SCOPE_READ)));
+            SecurityContextHolder.getContext().setAuthentication(asApiToken);
+
+            mockMvc.perform(post("/api/v1/tokens/exchange")
+                            .header("Authorization", LEGACY_HEADER))
+                    .andExpect(status().isForbidden());
+
+            // The service is never reached: the door is closed before anything mints.
+            org.mockito.Mockito.verify(apiTokenService, org.mockito.Mockito.never())
+                    .exchangeLegacyToken(any(), any());
+        }
+    }
 }

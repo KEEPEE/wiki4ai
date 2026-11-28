@@ -15,11 +15,14 @@ The Wiki4AI MCP server is a [Model Context Protocol](https://modelcontextprotoco
 
 | Transport | How | When to use |
 |---|---|---|
-| **SSE** (server-side default for deployments) | `python mcp_server.py --transport sse --port 8095` — HTTP Server-Sent Events endpoint, typically exposed as `:8099/sse` through the stack's port mapping or reverse proxy | Remote agents / other hosts; clients that speak SSE natively |
+| **Streamable HTTP** (recommended for remote agents) | `python mcp_server.py --transport http --port 8095` — stateless endpoint at `/mcp`, exposed as `:8099/mcp`. No session id is minted, so a server restart cannot strand a client (WIKI4AI-256) | Remote agents / other hosts. Point client profiles here |
+| **SSE** (legacy, kept for compatibility) | `python mcp_server.py --transport sse --port 8095` — HTTP Server-Sent Events endpoint at `/sse`, exposed as `:8099/sse` | Clients that speak SSE natively and cannot move yet. Session-bound: see the restart caveat below |
 | **stdio** (client-side default) | `python mcp_server.py` — JSON-RPC over stdin/stdout | Local agents on the same machine as the backend |
-| **stdio ↔ SSE bridge** | `npx -y mcp-remote <sse-url> --header ... --allow-http` — an stdio client spawns `mcp-remote`, which connects to the SSE endpoint (it tries streamable HTTP first, then falls back to SSE) | **Any MCP client without a native SSE transport** (e.g. DeepSeek Harness's MCP client) must bridge this way |
+| **stdio ↔ HTTP bridge** | `npx -y mcp-remote <endpoint-url> --header ... --allow-http` — an stdio client spawns `mcp-remote`, which connects to the endpoint (it tries streamable HTTP first, then falls back to SSE) | **Any MCP client without a native SSE/HTTP transport** (e.g. DeepSeek Harness's MCP client) must bridge this way |
 
-The reference Docker image (`python:3.12-slim` + `fastmcp`) starts with `--transport=sse --port=8095`, exposes container port 8095 and health-checks `http://localhost:8095/health`; the deploy compose file maps it as a service (`mcp-server`) with environment variables `MCP_BASE_URL` (backend API base) and `MCP_JWT_TOKEN` (endpoint access credential — see below).
+The deployment default is `--transport=both`: the Streamable HTTP endpoint at `/mcp` **and** the legacy SSE endpoints at `/sse` and `/messages` on one port, so existing clients keep working while profiles move to `/mcp`.
+
+The reference Docker image (`python:3.12-slim` + `fastmcp`) starts with `--transport=both --port=8095`, exposes container port 8095 and health-checks `http://localhost:8095/health`; the deploy compose file maps it as a service (`mcp-server`) with environment variables `MCP_BASE_URL` (backend API base) and `MCP_JWT_TOKEN` (endpoint access credential — see below).
 
 ## Architecture
 
@@ -320,7 +323,22 @@ DSH's MCP client has no native SSE transport, so the server is bridged through `
 
 ### Note on clients without SSE support
 
-If your MCP client cannot open an SSE connection (most stdio-first clients), **bridge via `mcp-remote`** as shown above — it is a thin stdio↔SSE relay and the only moving part between the client and the server. The server itself always runs one of two native transports: SSE (`--transport sse`) or stdio (local, no bridge needed).
+If your MCP client cannot open an SSE or HTTP connection (most stdio-first clients), **bridge via `mcp-remote`** as shown above — it is a thin stdio↔HTTP relay and the only moving part between the client and the server. The server itself runs one of: Streamable HTTP (`--transport http`), SSE (`--transport sse`), both on one port (`--transport both`, the deployment default), or stdio (local, no bridge needed).
+
+### Why remote clients should use `/mcp` and not `/sse` (WIKI4AI-256)
+
+SSE mints a session id when the client opens `GET /sse` and keeps it only in the memory of the running process; every later `POST /messages?session_id=<id>` is checked against it. Restarting the MCP container therefore invalidates **every** connected client at once, and `mcp-remote` does not recover from it: it keeps POSTing the dead id and answers
+
+```
+Error: mcp-remote: Error POSTing to endpoint (HTTP 404): Could not find session
+```
+
+until the client process — in a harness deployment often the whole agent container — is restarted. That is a much heavier hammer than the deploy that caused it.
+
+The stateless Streamable HTTP endpoint mints no session, so there is nothing to invalidate. Measured with the real bridge: one long-lived `mcp-remote` process, server killed and started again — over SSE the next request fails with the error above; over `/mcp` it answers correctly. So:
+
+- **server:** keep `--transport=both` (or `http` once no SSE client remains);
+- **client profile:** `npx -y mcp-remote http://<host>:8099/mcp --header 'Authorization: Bearer <token>' --allow-http`.
 
 ## Related documents
 

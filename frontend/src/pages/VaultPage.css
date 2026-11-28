@@ -286,7 +286,7 @@
 .entry-card:hover {
   background-color: var(--glow-cyan);
   border-color: var(--glow-cyan);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3), 0 0 15px rgba(0, 200, 220, 0.15);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3), 0 0 15px color-mix(in srgb, var(--primary) 15%, transparent);
   transform: translateY(-2px);
 }
 
@@ -344,8 +344,8 @@
 }
 
 .vault-entry-delete-button:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.12);
-  border-color: rgba(239, 68, 68, 0.4);
+  background: var(--color-error-bg);
+  border-color: var(--color-error-border);
   color: var(--color-error-text);
   transform: scale(1.15);
 }
@@ -652,8 +652,8 @@
 /* ── Error & Security Messages ─────────────────────── */
 
 .vault-error-message {
-  background: rgba(255, 71, 87, 0.1);
-  border: 1px solid rgba(255, 71, 87, 0.3);
+  background: var(--color-error-bg);
+  border: 1px solid var(--color-error-border);
   color: var(--color-error-text);
   padding: 0.75rem 1rem;
   border-radius: 8px;
@@ -831,8 +831,8 @@
 }
 
 .import-error {
-  background: rgba(255, 71, 87, 0.1);
-  border: 1px solid rgba(255, 71, 87, 0.3);
+  background: var(--color-error-bg);
+  border: 1px solid var(--color-error-border);
   color: var(--color-error-text);
   padding: 0.75rem 1rem;
   border-radius: 8px;

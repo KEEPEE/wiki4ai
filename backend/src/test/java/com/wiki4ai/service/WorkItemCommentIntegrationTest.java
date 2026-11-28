@@ -49,6 +49,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.LinkedHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -58,6 +59,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -186,12 +188,29 @@ class WorkItemCommentIntegrationTest {
     }
 
     /**
-     * work_item_comments → work_item_events → work_items → project_actors →
-     * permissions → api_tokens → actors → projects → users. Children before parents, so
-     * no statement can strand a row that still points at something being deleted.
+     * work_item_comment_mentions → work_item_comments → work_item_changes →
+     * work_item_events → work_items → project_actors → permissions → api_tokens →
+     * actors → projects → users. Children before parents, so no statement can strand a
+     * row that still points at something being deleted. {@code mentions} leads because
+     * its {@code comment_id} points into {@code work_item_comments}: deleting the parent
+     * first would leave the child pointing at a gone row (the test schema has no FK to
+     * cascade — SPEC rule 11 keeps associations out of the entities).
+     *
+     * <p>{@code work_item_changes} is not optional here. {@code MergeGate} registers real
+     * changes through {@code POST /work-items/{id}/changes}, and a change is unique by its
+     * {@code natural_key} across the whole table — not per item. A row left behind therefore
+     * outlives the item it pointed at and poisons a different test class: registering the
+     * same {@code gitlab:services/wiki4ai!41..43} identities in
+     * {@code WorkItemChangeServiceTests$Events} answers "already registered on work item 71,
+     * not on 151". Measured 2026-11-22: the subset
+     * {@code -Dtest='*Status*,*Comment*,*WorkItem*'} produced exactly those 3 errors on
+     * untouched main, which is why a subset result needs a control run on main to mean
+     * anything.
      */
     private void cleanState() {
+        jdbcTemplate.execute("DELETE FROM work_item_comment_mentions");
         jdbcTemplate.execute("DELETE FROM work_item_comments");
+        jdbcTemplate.execute("DELETE FROM work_item_changes");
         jdbcTemplate.execute("DELETE FROM work_item_events");
         workItemRepository.deleteAll();
         projectActorRepository.deleteAll();
@@ -375,6 +394,69 @@ class WorkItemCommentIntegrationTest {
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("the fixture could not reach the field to tamper with it", e);
         }
+    }
+
+    // ── Stráž A: samokontrola upratovania (nadväznosť na WI 105) ──────────────
+
+    /**
+     * The class writes into four shared tables — changes, comments, mentions, events —
+     * and this test makes the class write into all four, then calls {@link #cleanState()}
+     * and demands zero rows in each. It is red the moment anybody drops one of the four
+     * {@code DELETE FROM} statements: the poisoning WI 105 measured (a recycled id under
+     * {@code create-drop} meeting a unique key or an inbox cursor in another class) is
+     * exactly what an incomplete cleanup restarts.
+     *
+     * <p>The mention row is not decoration. {@code work_item_comment_mentions} has
+     * exactly one write path in production — {@code WorkItemMentionService.recordMentions},
+     * triggered by an {@code @handle} in the comment <em>text</em> — and a handoff's
+     * {@code to_handle} alone never lands there. So the fixture posts a handoff whose
+     * body also names the target with {@code @wic-stranger-agent}: the only shape that
+     * produces the row, and the row the {@code uq_work_item_comment_mentions}
+     * (comment_id, actor_id) key and the inbox's {@code mention:<id>} cursor recycle
+     * when a class leaves it behind.</p>
+     */
+    @Test
+    @DisplayName("cleanState je kompletná: po nej je každá tabuľka, do ktorej táto trieda píše, prázdna")
+    void cleanStateEmptiesEveryTableThisClassWrites() throws Exception {
+        Long itemId = createItem("WIC cleanup self-check", publicProjectId);
+
+        Map<String, Object> change = new HashMap<>();
+        change.put("provider", "gitlab");
+        change.put("projectRef", "services/wiki4ai");
+        change.put("iid", 41L);
+        mockMvc.perform(post("/api/v1/work-items/" + itemId + "/changes")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(change)))
+                .andExpect(status().isCreated());
+
+        addProjectActor(publicProjectId, strangerActorId, ProjectActor.ROLE_VIEWER);
+        postCommentExpect(itemId, comment("handoff",
+                        "preber to, @wic-stranger-agent — self-check nadväznosti WI 105",
+                        Map.of("to_handle", "wic-stranger-agent", "context", "self-check")),
+                201);
+
+        // The fixture wrote, or the zeros below would be a vacuum.
+        for (String table : List.of("work_item_changes", "work_item_comment_mentions",
+                "work_item_comments", "work_item_events")) {
+            assertThat(countRows(table))
+                    .as("%s should hold rows before the cleanup runs", table)
+                    .isPositive();
+        }
+
+        cleanState();
+
+        for (String table : List.of("work_item_changes", "work_item_comment_mentions",
+                "work_item_comments", "work_item_events")) {
+            assertThat(countRows(table))
+                    .as("cleanState() must empty %s — dropping its DELETE FROM reopens the"
+                            + " cross-class poisoning WI 105 closed for work_item_changes", table)
+                    .isZero();
+        }
+    }
+
+    private int countRows(String table) {
+        Integer n = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
+        return n == null ? 0 : n;
     }
 
     // ── AC 148: POST and GET ──────────────────────────────────────────────────
@@ -647,6 +729,15 @@ class WorkItemCommentIntegrationTest {
                             + " malformed request")
                     .isEqualTo(400);
             assertThat(result.getResponse().getContentAsString()).contains("Unknown kind");
+
+            // WIKI4AI-248, additive: the same 400 now also names the field, end to end —
+            // the kind the client sent, not an internal name.
+            JsonNode fieldErrors = objectMapper.readTree(result.getResponse().getContentAsString())
+                    .get("fieldErrors");
+            assertThat(fieldErrors).isNotNull();
+            assertThat(fieldErrors).hasSize(1);
+            assertThat(fieldErrors.get(0).get("field").asText()).isEqualTo("kind");
+            assertThat(fieldErrors.get(0).get("message").asText()).contains("Unknown kind 'progress'");
         }
 
         @Test
@@ -661,7 +752,7 @@ class WorkItemCommentIntegrationTest {
         }
 
         @Test
-        @DisplayName("all six kinds are accepted")
+        @DisplayName("all seven kinds posted here are accepted (question and approval_request have their own tests)")
         void everyKindIsAccepted() throws Exception {
             Long itemId = createItem();
             // WIKI4AI-174: the handoff below names wic-stranger-agent, and a handoff may
@@ -681,7 +772,15 @@ class WorkItemCommentIntegrationTest {
             postCommentExpect(itemId, comment("decision", "we use H2 in tests",
                     Map.of("what", "H2", "why", "speed", "applies_to", "backend tests")), 201);
 
-            assertThat(commentCount(itemId)).isEqualTo(6);
+            // WIKI4AI-230: 'review' is the seventh kind and the only one whose payload
+            // is an enumerated verdict. It is accepted like the others — the point of
+            // this test is that adding a kind did not disturb the six that existed.
+            postCommentExpect(itemId, comment("review", "diff is sound, one nit left",
+                    Map.of("verdict", "ok-with-notes")), 201);
+
+            // Sedem, nie šesť: tento test píše jeden komentár na druh a počítadlo je
+            // dôkaz, že ich sedem skutočne prešlo a šiesty sa nestratil.
+            assertThat(commentCount(itemId)).isEqualTo(7);
         }
 
         @Test
@@ -714,6 +813,12 @@ class WorkItemCommentIntegrationTest {
             assertThat(body.get("status").asInt()).isEqualTo(422);
             assertThat(body.get("kind").asText()).isEqualTo("result");
             assertThat(body.get("violations").toString()).contains("where");
+            // WIKI4AI-248: the 422 body is deliberately untouched. 'violations' is already
+            // the machine shape of a contract break; a second name for the same concept
+            // would split the contract, and consumers reading 'violations' must not move.
+            assertThat(body.has("fieldErrors"))
+                    .as("fieldErrors belongs to 400, not to 422")
+                    .isFalse();
             assertThat(commentCount(itemId)).as("a 422 writes nothing").isZero();
         }
 
@@ -965,6 +1070,13 @@ class WorkItemCommentIntegrationTest {
                             + " payload contract")
                     .isEqualTo(400);
             assertThat(json.get("message").asText()).contains("body is required");
+
+            // WIKI4AI-248, additive: 'message' keeps its sentence; 'fieldErrors' adds the key
+            // the client has to fill in.
+            assertThat(json.get("fieldErrors")).hasSize(1);
+            assertThat(json.get("fieldErrors").get(0).get("field").asText()).isEqualTo("body");
+            assertThat(json.get("fieldErrors").get(0).get("message").asText())
+                    .isEqualTo("Comment body is required");
         }
 
         @Test
@@ -1028,18 +1140,17 @@ class WorkItemCommentIntegrationTest {
                     .andExpect(status().isMethodNotAllowed());
 
             mockMvc.perform(delete("/api/v1/work-items/" + itemId + "/comments/" + commentId))
+                    .andExpect(status().isMethodNotAllowed())
                     .andExpect(result -> assertThat(result.getResponse().getStatus())
-                            .as("DELETE on /comments/{cid} is not mapped at all, so nothing here can"
-                                    + " reach a comment by id. The measured answer is 500, not the 405"
-                                    + " an unmapped method deserves: this application has mapped no"
-                                    + " path at all for over a year and its catch-all Exception handler"
-                                    + " turns the resulting NoResourceFoundException into 500 (the same"
-                                    + " way POST /api/v1/documents answers 500 today). That is a"
-                                    + " pre-existing defect of the repository, reported separately,"
-                                    + " and fixing it would change the behaviour of every unmapped"
-                                    + " path in the API — out of this story's scope. What immutability"
-                                    + " needs is asserted next: the answer is an error, and no write"
-                                    + " happened.")
+                            .as("DELETE on /comments/{cid} is not mapped, so nothing here can"
+                                    + " reach a comment by id. WIKI4AI-248 mapped that path for GET"
+                                    + " only, which is why the answer is now the 405 an unmapped"
+                                    + " method deserves rather than the 404/500 an entirely unmapped"
+                                    + " path used to give. The mapping is a read; the mutating set of"
+                                    + " this controller is still exactly POST addComment and POST"
+                                    + " retractComment, pinned by controllerDeclaresOnlyGetAndPost"
+                                    + " below. What immutability needs is asserted next: the answer"
+                                    + " is an error, and no write happened.")
                             .isGreaterThanOrEqualTo(400));
 
             assertThat(commentsOf(itemId).get(0).getBody())
@@ -1048,7 +1159,7 @@ class WorkItemCommentIntegrationTest {
         }
 
         @Test
-        @DisplayName("the controller declares only GET and POST mappings")
+        @DisplayName("the controller declares only GET and POST mappings, never PUT/PATCH/DELETE")
         void controllerDeclaresOnlyGetAndPost() {
             List<String> declared = new ArrayList<>();
             for (Method method : com.wiki4ai.controller.WorkItemCommentController.class.getDeclaredMethods()) {
@@ -1065,7 +1176,17 @@ class WorkItemCommentIntegrationTest {
                 assertThat(method.isAnnotationPresent(org.springframework.web.bind.annotation.DeleteMapping.class))
                         .as("%s declares a DELETE", method.getName()).isFalse();
             }
-            assertThat(declared).containsExactlyInAnyOrder("GET listComments", "POST addComment");
+            // WIKI4AI-148 pinned this to exactly two methods. WIKI4AI-217 adds a
+            // third — POST retractComment — which is an APPEND (it writes a new
+            // retraction comment), not an edit: it never updates or deletes the
+            // target's row. WIKI4AI-248 adds a fourth, GET getComment: a READ of one
+            // comment by id that writes nothing. The real invariant the guard
+            // protects is the three assertions above: no PUT, no PATCH, no DELETE on
+            // any method. The whitelist stays closed to exactly the append-only
+            // surface plus reads — a new MUTATING method still has to be argued into
+            // it, and none can slip in quietly.
+            assertThat(declared).containsExactlyInAnyOrder(
+                    "GET listComments", "GET getComment", "POST addComment", "POST retractComment");
         }
 
         @Test
@@ -1225,9 +1346,12 @@ class WorkItemCommentIntegrationTest {
                     .doesNotContain("updatedAt", "updated_at");
 
             assertThat(columns)
-                    .as("exactly the seven columns of V22, and nothing else")
+                    .as("the seven columns of V22 plus the answer link of V32, and nothing else")
                     .containsExactlyInAnyOrder("id", "workItemId", "authorActorId", "kind", "body",
-                            "payload", "createdAt");
+                            "payload", "createdAt", "answersQuestionId");
+            // V32 (WIKI4AI-246) added exactly one column and it is updatable=false:
+            // an answer points at its question and is never rewritten. The setter guard
+            // above still holds — the field is set at construction or not at all.
 
             assertThat(Arrays.stream(WorkItemComment.class.getDeclaredMethods())
                     .filter(method -> method.isAnnotationPresent(jakarta.persistence.PreUpdate.class)
@@ -1331,7 +1455,9 @@ class WorkItemCommentIntegrationTest {
             Long itemId = createItem("Private discussion", privateProjectId);
             postValidComment(itemId, "note", "private note", null);
 
-            authenticate(ADMIN, null);
+            // WIKI4AI-141: reading a foreign private project's comments rides the
+            // ADMIN-role branch, which now means a human session, not an ADMIN-owned token.
+            authenticateLegacyJwt(ADMIN);
             mockMvc.perform(get("/api/v1/work-items/" + itemId + "/comments"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.content.length()").value(1));
@@ -1615,4 +1741,244 @@ class WorkItemCommentIntegrationTest {
                     .isFalse();
         }
     }
+
+    @Nested
+    @DisplayName("merge gate číta verdikty, ktoré povedali, akej zmene patria (230 diel 5b)")
+    class MergeGate {
+
+        /** Zmena s zelenou CI a bez konfliktu — brána teda nerozhoduje o ničom inom. */
+        private Long registerGreenChange(Long itemId, long iid) throws Exception {
+            Map<String, Object> body = new HashMap<>();
+            body.put("provider", "gitlab");
+            body.put("projectRef", "services/wiki4ai");
+            body.put("iid", iid);
+            MvcResult result = mockMvc.perform(post("/api/v1/work-items/" + itemId + "/changes")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(body)))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+            long changeId = objectMapper.readTree(result.getResponse().getContentAsString())
+                    .get("id").asLong();
+
+            Map<String, Object> mirror = new HashMap<>();
+            mirror.put("state", "opened");
+            mirror.put("ciStatus", "success");
+            mirror.put("hasConflicts", false);
+            mockMvc.perform(post("/api/v1/work-items/" + itemId + "/changes/" + changeId + "/mirror")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(mirror)))
+                    .andExpect(status().isOk());
+            return changeId;
+        }
+
+        private int eventCount(Long itemId, String event) {
+            Integer n = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM work_item_events WHERE work_item_id = ? AND event = ?",
+                    Integer.class, itemId, event);
+            return n == null ? 0 : n;
+        }
+
+        @Test
+        @DisplayName("verdikt, ktorý menuje zmenu iného work itemu, je odmietnutý")
+        void verdictNamingAnotherItemsChangeIsRefused() throws Exception {
+            Long mine = createItem("Môj item", publicProjectId);
+            Long other = createItem("Cudzí item", publicProjectId);
+            Long foreignChange = registerGreenChange(other, 41L);
+
+            MvcResult result = postCommentExpect(mine,
+                    comment("review", "vyzerá dobre", Map.of("verdict", "ok", "change_id", foreignChange)),
+                    422);
+
+            // Dôvod je konkrétny: verdikt napísaný k jednému itemu nesmie otvoriť bránu
+            // zmeny, ktorú nikto nekontroloval.
+            assertThat(result.getResponse().getContentAsString())
+                    .contains("change_id")
+                    .contains(String.valueOf(mine));
+            assertThat(eventCount(mine, "ready_to_merge")).isZero();
+        }
+
+        @Test
+        @DisplayName("verdikt, ktorý bránu otvorí, zapíše ready_to_merge — a len raz")
+        void clearingTheGateRecordsTheEventOnce() throws Exception {
+            Long item = createItem("Item so zmenou", publicProjectId);
+            Long change = registerGreenChange(item, 42L);
+
+            postCommentExpect(item,
+                    comment("review", "ok, merguj", Map.of("verdict", "ok", "change_id", change)),
+                    201);
+            assertThat(eventCount(item, "ready_to_merge")).isEqualTo(1);
+
+            // Druhý verdikt ten istý fakt nepridá: inbox, ktorý opakuje tú istú pravdu,
+            // prebudí agenta dvakrát za nič.
+            postCommentExpect(item,
+                    comment("review", "ešte raz som sa pozrel", Map.of("verdict", "ok-with-notes",
+                            "change_id", change)),
+                    201);
+            assertThat(eventCount(item, "ready_to_merge")).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("verdikt bez change_id neotvorí nič")
+        void verdictWithoutChangeIdClearsNothing() throws Exception {
+            Long item = createItem("Item bez väzby", publicProjectId);
+            registerGreenChange(item, 43L);
+
+            postCommentExpect(item, comment("review", "mne sa to páči", Map.of("verdict", "ok")), 201);
+
+            // Vedome: priradiť „ok" všetkým otvoreným zmenám by znamenalo, že jedno
+            // slovo schválilo prácu, do ktorej nikto nepozrel.
+            assertThat(eventCount(item, "ready_to_merge")).isZero();
+        }
+    }
+
+    @Nested
+    @DisplayName("questions and their answers (WIKI4AI-246)")
+    class Questions {
+
+        private Map<String, Object> questionPayload(boolean blocking, String deadline) {
+            Map<String, Object> p = new LinkedHashMap<>();
+            p.put("blocking", blocking);
+            p.put("deadline", deadline);
+            p.put("default_if_no_answer", "keep the current behaviour");
+            return p;
+        }
+
+        @Test
+        @DisplayName("an answer names the question and the link survives the round trip")
+        void answerPointsAtItsQuestion() throws Exception {
+            Long itemId = createItem("246 answer link", publicProjectId);
+            Long question = postValidComment(itemId, "question",
+                    "OTÁZKA: mergujeme stack ako celok?", questionPayload(true, "2026-11-25"));
+
+            Long answer = postValidComment(itemId, "decision", "Rozhodnutie: mergujeme odspodu",
+                    Map.of("what", "merge bottom-up", "why", "one pipeline per stack",
+                            "applies_to", "230 stack", "answers_question_id", question));
+
+            assertThat(answer).isNotNull();
+            inTransaction(() -> {
+                WorkItemComment saved = workItemCommentRepository.findById(answer).orElseThrow();
+                assertThat(saved.getAnswersQuestionId())
+                        .as("the answer carries the link, the question was not rewritten")
+                        .isEqualTo(question);
+                assertThat(workItemCommentRepository.findById(question).orElseThrow().getKind())
+                        .isEqualTo("question");
+            });
+        }
+
+        @Test
+        @DisplayName("an answer that points at a note is refused, not stored")
+        void answerMustPointAtAQuestion() throws Exception {
+            Long itemId = createItem("246 dangling answer", publicProjectId);
+            Long note = postValidComment(itemId, "note", "poznámka, nie otázka", null);
+
+            mockMvc.perform(post("/api/v1/work-items/" + itemId + "/comments")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "kind", "decision",
+                                    "body", "falošná odpoveď",
+                                    "payload", Map.of("what", "x", "why", "y", "applies_to", "z",
+                                            "answers_question_id", note)))))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.kind").value("decision"))
+                    .andExpect(jsonPath("$.message").value(
+                            org.hamcrest.Matchers.containsString("answers_question_id")));
+        }
+
+        @Test
+        @DisplayName("answering another item's question is refused")
+        void answerMustBelongToTheSameItem() throws Exception {
+            Long here = createItem("246 item A", publicProjectId);
+            Long there = createItem("246 item B", publicProjectId);
+            Long foreign = postValidComment(there, "question", "cudzia otázka",
+                    questionPayload(false, "2026-11-25"));
+
+            mockMvc.perform(post("/api/v1/work-items/" + here + "/comments")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "kind", "decision",
+                                    "body", "odpoveď na cudzie",
+                                    "payload", Map.of("what", "x", "why", "y", "applies_to", "z",
+                                            "answers_question_id", foreign)))))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.kind").value("decision"))
+                    .andExpect(jsonPath("$.message").value(
+                            org.hamcrest.Matchers.containsString("answers_question_id")));
+        }
+
+        @Test
+        @DisplayName("one call shows what the project is still waiting for")
+        void openQuestionsAreOneCallAway() throws Exception {
+            String slug = projectRepository.findById(publicProjectId).orElseThrow().getSlug();
+            Long itemA = createItem("246 waiting A", publicProjectId);
+            Long itemB = createItem("246 waiting B", publicProjectId);
+
+            Long notBlocking = postValidComment(itemA, "question", "môžeme počkať na rúru?",
+                    questionPayload(false, "2026-12-10"));
+            Long blocking = postValidComment(itemB, "question", "mergujeme dnes?",
+                    questionPayload(true, "2026-11-25"));
+
+            mockMvc.perform(get("/api/v1/projects/" + slug + "/questions")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(2)))
+                    .andExpect(jsonPath("$[0].id").value(blocking))
+                    .andExpect(jsonPath("$[0].blocking").value(true))
+                    .andExpect(jsonPath("$[0].answered").value(false))
+                    .andExpect(jsonPath("$[1].id").value(notBlocking));
+
+            Long answer = postValidComment(itemB, "decision", "mergujeme",
+                    Map.of("what", "merge today", "why", "D-100", "applies_to", "230",
+                            "answers_question_id", blocking));
+
+            mockMvc.perform(get("/api/v1/projects/" + slug + "/questions")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(1)))
+                    .andExpect(jsonPath("$[0].id").value(notBlocking));
+
+            mockMvc.perform(get("/api/v1/projects/" + slug + "/questions?state=answered")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(1)))
+                    .andExpect(jsonPath("$[0].id").value(blocking))
+                    .andExpect(jsonPath("$[0].answeredByCommentId").value(answer));
+        }
+
+        @Test
+        @DisplayName("a typo in the state filter is refused, not silently everything")
+        void unknownStateIsRefused() throws Exception {
+            String slug = projectRepository.findById(publicProjectId).orElseThrow().getSlug();
+            mockMvc.perform(get("/api/v1/projects/" + slug + "/questions?state=everyting")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(
+                            "open, answered, all")));
+        }
+
+        @Test
+        @DisplayName("a deadline that already passed says so on the row")
+        void passedDeadlineIsFlaggedOnTheRow() throws Exception {
+            String slug = projectRepository.findById(publicProjectId).orElseThrow().getSlug();
+            Long itemId = createItem("246 deadline clock", publicProjectId);
+
+            // Relative dates on purpose: a test that hardcodes "2026-11-25" stops meaning
+            // "in the past" the moment the calendar passes it.
+            Long passed = postValidComment(itemId, "question", "posúvame V33?",
+                    questionPayload(false, java.time.LocalDate.now().minusDays(2).toString()));
+            Long future = postValidComment(itemId, "question", "čakáme na rúru?",
+                    questionPayload(false, java.time.LocalDate.now().plusDays(4).toString()));
+
+            mockMvc.perform(get("/api/v1/projects/" + slug + "/questions")
+                            .contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(2)))
+                    // The expired one sorts first — the same parse that flags it orders it,
+                    // so a row cannot be both future and expired in one response.
+                    .andExpect(jsonPath("$[0].id").value(passed))
+                    .andExpect(jsonPath("$[0].deadlinePassed").value(true))
+                    .andExpect(jsonPath("$[1].id").value(future))
+                    .andExpect(jsonPath("$[1].deadlinePassed").value(false));
+        }
+    }
+
 }

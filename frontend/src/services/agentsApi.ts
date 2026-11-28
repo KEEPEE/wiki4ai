@@ -367,6 +367,123 @@ export async function getActorMetrics(window: MetricsWindow = {}): Promise<Actor
   return toActorMetricsResponse(body);
 }
 
+// ── Project throughput (WIKI4AI-247) ─────────────────────────────────────────
+
+/** One actor's throughput row — every field is `ProjectThroughputResponseDTO.Row`. */
+export interface ThroughputRowDTO {
+  /** Null on the unattributed row: work no event names an actor for. */
+  actorId: number | null;
+  actorHandle: string | null;
+  closedItems: number;
+  /** Merged MRs of items this actor last claimed (else closed) — the holder view. */
+  mergedMrs: number;
+  /** Merged MRs whose change this actor registered (WIKI4AI-262 author view). */
+  mergedMrsAuthored: number;
+  /** Merged MRs registered before the window but observed merged inside it. */
+  mergedMrsLateMirror: number;
+  claimToDoneSamples: number;
+  /** Samples ≥ 60 s — the median is computed over these only (WIKI4AI-262). */
+  claimToDoneReliableSamples: number;
+  /** Samples < 60 s: a claim made moments before done measures the transition. */
+  claimToDoneUnreliableSamples: number;
+  /** Null when there is no reliable sample — a zero would claim a cycle of zero length. */
+  claimToDoneMedianSeconds: number | null;
+  activeSeconds: number;
+  /** Seconds inside the effective availability window (WIKI4AI-262). */
+  availableSeconds: number;
+  /** Idle inside the availability window only. */
+  idleSeconds: number;
+  /** Seconds outside the availability window — off, not idle (WIKI4AI-262). */
+  offlineSeconds: number;
+}
+
+export interface ThroughputTotalsDTO {
+  actorCount: number;
+  closedItems: number;
+  mergedMrs: number;
+  mergedMrsAuthored: number;
+  mergedMrsLateMirror: number;
+  claimToDoneSamples: number;
+  claimToDoneReliableSamples: number;
+  claimToDoneUnreliableSamples: number;
+  claimToDoneMedianSeconds: number | null;
+  idleSeconds: number;
+  offlineSeconds: number;
+}
+
+/** `GET /api/v1/projects/{id}/throughput?from=&to=&group=actor` (WIKI4AI-247). */
+export interface ProjectThroughputResponseDTO {
+  projectId: number;
+  from: string | null;
+  to: string | null;
+  group: string | null;
+  rows: ThroughputRowDTO[];
+  totals: ThroughputTotalsDTO | null;
+}
+
+function toThroughputRow(raw: unknown): ThroughputRowDTO {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  return {
+    actorId: numOrNull(r.actorId),
+    actorHandle: text(r.actorHandle),
+    closedItems: num(r.closedItems),
+    mergedMrs: num(r.mergedMrs),
+    mergedMrsAuthored: num(r.mergedMrsAuthored),
+    mergedMrsLateMirror: num(r.mergedMrsLateMirror),
+    claimToDoneSamples: num(r.claimToDoneSamples),
+    claimToDoneReliableSamples: num(r.claimToDoneReliableSamples),
+    claimToDoneUnreliableSamples: num(r.claimToDoneUnreliableSamples),
+    claimToDoneMedianSeconds: numOrNull(r.claimToDoneMedianSeconds),
+    activeSeconds: num(r.activeSeconds),
+    availableSeconds: num(r.availableSeconds),
+    idleSeconds: num(r.idleSeconds),
+    offlineSeconds: num(r.offlineSeconds),
+  };
+}
+
+/**
+ * `GET /api/v1/projects/{projectId}/throughput?from=&to=`. A bare date for `to`
+ * means the end of that day (the backend's rule) — the daily report of the card's
+ * AC is one call with `from=<day>&to=<day>`. The page renders no number the API
+ * did not return.
+ */
+export async function getProjectThroughput(
+  projectId: number,
+  window: MetricsWindow = {},
+): Promise<ProjectThroughputResponseDTO> {
+  const search = new URLSearchParams();
+  if (window.from) search.set('from', window.from);
+  if (window.to) search.set('to', window.to);
+  const query = search.toString();
+  const body = await apiGet<unknown>(
+    `${API_BASE_URL}/projects/${projectId}/throughput${query ? `?${query}` : ''}`,
+  );
+  const r = (body ?? {}) as Record<string, unknown>;
+  const totalsRaw = (r.totals ?? null) as Record<string, unknown> | null;
+  return {
+    projectId: num(r.projectId, projectId),
+    from: text(r.from),
+    to: text(r.to),
+    group: text(r.group),
+    rows: Array.isArray(r.rows) ? r.rows.map(toThroughputRow) : [],
+    totals: totalsRaw
+      ? {
+          actorCount: num(totalsRaw.actorCount),
+          closedItems: num(totalsRaw.closedItems),
+          mergedMrs: num(totalsRaw.mergedMrs),
+          mergedMrsAuthored: num(totalsRaw.mergedMrsAuthored),
+          mergedMrsLateMirror: num(totalsRaw.mergedMrsLateMirror),
+          claimToDoneSamples: num(totalsRaw.claimToDoneSamples),
+          claimToDoneReliableSamples: num(totalsRaw.claimToDoneReliableSamples),
+          claimToDoneUnreliableSamples: num(totalsRaw.claimToDoneUnreliableSamples),
+          claimToDoneMedianSeconds: numOrNull(totalsRaw.claimToDoneMedianSeconds),
+          idleSeconds: num(totalsRaw.idleSeconds),
+          offlineSeconds: num(totalsRaw.offlineSeconds),
+        }
+      : null,
+  };
+}
+
 // ── Project role (WIKI4AI-163) ───────────────────────────────────────────────
 
 /**

@@ -5,7 +5,7 @@ Dáta drží Flyway **V26**: pridala stĺpce `pinned BOOLEAN` a `sort_order INTE
 na `projects` aj `documents` (obidva `NOT NULL` s defaultom, backfill hustým
 0..n-1 podľa dovtedajšieho zobrazenia).
 
-**Base URL:** `http://localhost:8080/api/v1` (dev: `http://192.168.77.219:8086/api/v1`)
+**Base URL:** `http://localhost:8080/api/v1` (dev: `http://192.0.2.219:8086/api/v1`)
 
 ---
 

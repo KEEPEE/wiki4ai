@@ -15,8 +15,9 @@
  * through — it does not synthesize a blocker the backend did not report.
  */
 
-import { useQuery, type QueryObserverResult } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryObserverResult } from '@tanstack/react-query';
 import {
+  decideApproval,
   getWhoami,
   getWorkItem,
   listActors,
@@ -252,6 +253,30 @@ export function useWorkItemComments(
     isError: query.isError,
     error: query.error,
   };
+}
+
+/**
+ * WIKI4AI-240: the Schváliť/Zamietnuť decision on an approval_request comment.
+ *
+ * A mutation, not a local state flip: the decision is a backend write (append-only
+ * decision comment) and the only truth that matters is the one the backend derived.
+ * On success the comments query of this item is invalidated, so the request re-reads
+ * with its `approvalStatus` and the buttons disappear — the same single-source pattern
+ * as the reservation release (WIKI4AI-164). A 403 (agent credential, or the request's
+ * author) surfaces as the mutation error; the UI does not pretend the click worked.
+ */
+export function useDecideApproval(workItemId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ requestId, decision, reason }: {
+      requestId: number;
+      decision: 'approve' | 'deny';
+      reason: string;
+    }) => decideApproval(workItemId, requestId, decision, reason),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['work-item-comments', workItemId] });
+    },
+  });
 }
 
 /**

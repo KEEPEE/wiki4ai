@@ -107,6 +107,17 @@ public class WorkItem {
     @Column(name = "labels", columnDefinition = "TEXT")
     private String labels;
 
+    /**
+     * WIKI4AI-220: declared touches as raw TEXT — globs of files and
+     * {@code branch:<name>} entries, comma-encoded exactly like
+     * {@link #labels}. The encoding and the overlap semantics are the service's
+     * business ({@code WorkItemTouchMatcher}); the entity just holds the column.
+     * Null means "declared nothing", which is the state of every item written
+     * before this card.
+     */
+    @Column(name = "touches", length = 1024)
+    private String touches;
+
     /** Parent work item (self reference), or null. Validated in the service. */
     @Column(name = "parent_id")
     private Long parentId;
@@ -216,6 +227,10 @@ public class WorkItem {
 
     public void setLabels(String labels) {
         this.labels = labels;
+    }
+
+    public void setTouches(String touches) {
+        this.touches = touches;
     }
 
     public void setParentId(Long parentId) {

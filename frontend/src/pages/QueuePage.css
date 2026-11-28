@@ -1,0 +1,343 @@
+/* WIKI4AI-237: the stack screen. Colors come only from design tokens —
+   no hex/rgb here (designTokens ratchet). Blocked rows are muted, bug rows
+   carry a badge; touch targets are >= 24x24 CSS px (WCAG 2.5.8). */
+
+.queue-page {
+  padding: var(--space-4, 1rem);
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.queue-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 0.5rem);
+  margin-bottom: var(--space-4, 1rem);
+}
+
+.queue-title {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.queue-subtitle {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.queue-add-button {
+  min-height: 40px;
+  min-width: 24px;
+  padding: 0 var(--space-4, 1rem);
+  background: var(--primary);
+  color: var(--text-on-primary, var(--text-primary));
+  border: none;
+  border-radius: var(--radius-md, 8px);
+  cursor: pointer;
+}
+
+.queue-add-button:focus-visible {
+  box-shadow: var(--focus-ring-shadow);
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.queue-error {
+  padding: var(--space-3, 0.75rem);
+  margin-bottom: var(--space-3, 0.75rem);
+  border: 1px solid var(--danger-border, var(--glass-border));
+  border-left: 4px solid var(--danger, var(--secondary));
+  border-radius: var(--radius-md, 8px);
+  background: var(--glass-bg);
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+
+.queue-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2, 0.5rem);
+  align-items: center;
+  margin-bottom: var(--space-3, 0.75rem);
+}
+
+.queue-filters select,
+.queue-filters input[type='number'] {
+  min-height: 40px;
+  padding: 0 var(--space-2, 0.5rem);
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md, 8px);
+  color: var(--text-primary);
+}
+
+.queue-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1, 0.25rem);
+  color: var(--text-secondary);
+  min-height: 40px;
+}
+
+.queue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 0.5rem);
+}
+
+.queue-row {
+  display: flex;
+  gap: var(--space-3, 0.75rem);
+  align-items: flex-start;
+  padding: var(--space-3, 0.75rem);
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md, 8px);
+}
+
+.queue-row-blocked {
+  color: var(--text-muted);
+  background: var(--glass-bg-muted, var(--glass-bg));
+}
+
+/* WIKI4AI-236 remaining line: drag-and-drop reorder. The state reads as
+   shape + token color only — no hard colors (designTokens ratchet), no
+   literal durations (motionTokens). Rows stay plain <li>s, never
+   div[role=button], so the action buttons remain first-class controls. */
+.queue-row[draggable='true'] {
+  cursor: grab;
+}
+
+.queue-row-dragging {
+  opacity: 0.55;
+}
+
+.queue-row-drop-target {
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring-shadow);
+}
+
+.queue-drag-hint,
+.queue-status {
+  margin: 0 0 var(--space-2, 0.5rem);
+  color: var(--text-muted);
+  font-size: 0.9em;
+}
+
+.queue-order {
+  min-width: 2ch;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 0.25rem);
+}
+
+.queue-item-title {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.queue-bug-badge {
+  margin-left: var(--space-2, 0.5rem);
+  padding: 0 var(--space-2, 0.5rem);
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--secondary);
+  color: var(--secondary);
+  font-size: 0.8em;
+  font-weight: 700;
+}
+
+.queue-meta,
+.queue-waiting,
+.queue-waited-by {
+  color: var(--text-muted);
+  font-size: 0.9em;
+}
+
+.queue-waiting {
+  color: var(--secondary);
+}
+
+/* External-link states (237): text carries the meaning, colour only echoes
+   it — every state above has its own words, never a colour alone. */
+.queue-extref {
+  font-size: 0.9em;
+}
+
+.queue-extref-none {
+  color: var(--text-muted);
+}
+
+.queue-extref-valid {
+  color: var(--text-secondary);
+}
+
+.queue-extref-drift,
+.queue-extref-bad {
+  color: var(--secondary);
+  font-weight: 600;
+}
+
+.queue-field-error {
+  color: var(--secondary);
+  font-size: 0.9em;
+  margin: var(--space-1, 0.25rem) 0 0;
+}
+
+.queue-field-help {
+  color: var(--text-muted);
+  font-size: 0.9em;
+  margin: var(--space-1, 0.25rem) 0 0;
+}
+
+.queue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1, 0.25rem);
+}
+
+.queue-action {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 var(--space-2, 0.5rem);
+  background: transparent;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md, 8px);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.queue-action:focus-visible {
+  box-shadow: var(--focus-ring-shadow);
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.queue-cancel-action {
+  color: var(--secondary);
+}
+
+/* Boundary rows have nowhere to go — the button says so instead of
+   silently no-oping, so the accessible name never describes a position
+   that does not exist. */
+.queue-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.queue-empty {
+  color: var(--text-muted);
+  padding: var(--space-4, 1rem);
+}
+
+.queue-modal {
+  position: fixed;
+  inset: auto 0 0 0;
+  max-height: 85vh;
+  overflow-y: auto;
+  padding: var(--space-4, 1rem);
+  background: var(--glass-bg-strong, var(--glass-bg));
+  border-top: 1px solid var(--glass-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 0.5rem);
+}
+
+.queue-modal label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 0.25rem);
+  color: var(--text-secondary);
+}
+
+.queue-modal input,
+.queue-modal select,
+.queue-modal textarea {
+  min-height: 40px;
+  padding: var(--space-2, 0.5rem);
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md, 8px);
+  color: var(--text-primary);
+}
+
+.queue-modal input[type='radio'],
+.queue-modal input[type='checkbox'] {
+  min-width: 24px;
+  min-height: 24px;
+}
+
+.queue-form-actions {
+  display: flex;
+  gap: var(--space-2, 0.5rem);
+}
+
+/* WIKI4AI-237 remaining line: graph + per-agent "what comes next" sections. */
+.queue-section {
+  margin-top: var(--space-4, 1rem);
+}
+
+.queue-section-title {
+  margin: 0 0 var(--space-1, 0.25rem);
+  color: var(--text-primary);
+  font-size: 1.15rem;
+}
+
+.queue-section-hint {
+  margin: 0 0 var(--space-2, 0.5rem);
+  color: var(--text-muted);
+  font-size: 0.9em;
+}
+
+.queue-next-agent {
+  padding: var(--space-2, 0.5rem) var(--space-3, 0.75rem);
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md, 8px);
+  margin-bottom: var(--space-2, 0.5rem);
+}
+
+.queue-next-agent-title {
+  margin: 0 0 var(--space-1, 0.25rem);
+  color: var(--text-secondary);
+  font-size: 1rem;
+}
+
+.queue-next-list {
+  margin: 0;
+  padding-left: var(--space-4, 1.25rem);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 0.25rem);
+}
+
+.queue-save {
+  min-height: 40px;
+  padding: 0 var(--space-4, 1rem);
+  background: var(--primary);
+  color: var(--text-on-primary, var(--text-primary));
+  border: none;
+  border-radius: var(--radius-md, 8px);
+  cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .queue-row {
+    flex-wrap: wrap;
+  }
+
+  .queue-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

@@ -237,6 +237,18 @@ class ActorMetricsIntegrationTest {
         SecurityContextHolder.getContext().setAuthentication(authentication);
     }
 
+    /**
+     * WIKI4AI-141: a human session — authenticated, no {@code ApiTokenAuthenticationDetails}.
+     * The ADMIN-role branch of the metrics visibility rule (seesAll) rides this path only;
+     * an ADMIN-owned token without the {@code admin} scope no longer sees every actor.
+     */
+    private void authenticateSession(String username) {
+        UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
+                username, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+        authentication.setDetails(null);
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+    }
+
     private Long createItem(String title, Long projectId) throws Exception {
         Map<String, Object> body = new HashMap<>();
         body.put("projectId", projectId);
@@ -483,7 +495,7 @@ class ActorMetricsIntegrationTest {
             putStatus(id, WorkItem.STATUS_READY);
             putStatus(id, WorkItem.STATUS_BLOCKED);
 
-            authenticate(ADMIN, null);
+            authenticateSession(ADMIN);
             JsonNode response = metricsJson("");
 
             assertThat(actorOf(response, agentActorId).getBlockedCount())
@@ -504,7 +516,7 @@ class ActorMetricsIntegrationTest {
 
             assertThat(leaseReaper.releaseExpired()).isEqualTo(3);
 
-            authenticate(ADMIN, null);
+            authenticateSession(ADMIN);
             JsonNode response = metricsJson("");
 
             assertThat(actorOf(response, agentActorId).getLeaseExpiredCount())
@@ -564,7 +576,7 @@ class ActorMetricsIntegrationTest {
             Long id = createItem("Only mine", publicProjectId);
             putStatus(id, WorkItem.STATUS_READY);
 
-            authenticate(ADMIN, null);
+            authenticateSession(ADMIN);
             JsonNode response = metricsJson("");
 
             assertThat(response.get("actors"))
@@ -651,7 +663,7 @@ class ActorMetricsIntegrationTest {
             seed(id, agentActorId, WorkItemEvent.EVENT_STATUS_CHANGED, WorkItem.STATUS_BACKLOG,
                     WorkItem.STATUS_DONE, base.plusSeconds(100).plusNanos(500_000), "{\"backfilled\":true}");
 
-            authenticate(ADMIN, null);
+            authenticateSession(ADMIN);
             JsonNode response = metricsJson(windowQuery());
 
             assertThat(actorOf(response, agentActorId).getCompletedCount())
@@ -739,7 +751,7 @@ class ActorMetricsIntegrationTest {
             seed(id, agentActorId, WorkItemEvent.EVENT_STATUS_CHANGED, WorkItem.STATUS_BACKLOG,
                     WorkItem.STATUS_READY, base.plusSeconds(60), null);
 
-            authenticate(ADMIN, null);
+            authenticateSession(ADMIN);
             JsonNode narrow = metricsJson("?from=" + base.minusMinutes(1) + "&to=" + base.plusSeconds(10));
 
             assertThat(narrow.get("summary").get("eventCount").asLong())
@@ -800,7 +812,7 @@ class ActorMetricsIntegrationTest {
             claimAndAge(createItem("Theirs", strangerProjectId));
             leaseReaper.releaseExpired();
 
-            authenticate(ADMIN, null);
+            authenticateSession(ADMIN);
             JsonNode response = metricsJson("");
 
             assertThat(response.get("scope").asText()).isEqualTo(ActorMetricsResponseDTO.SCOPE_ALL);
@@ -994,7 +1006,7 @@ class ActorMetricsIntegrationTest {
             claimAndAge(createItem("Theirs", strangerProjectId));
             leaseReaper.releaseExpired();
 
-            authenticate(ADMIN, null);
+            authenticateSession(ADMIN);
             // The window is left open on purpose, exactly as in Visibility.adminSeesAll:
             // claimAndAge writes its events at the present moment, and windowQuery() ends
             // two hours ago. A window that excludes the events it is measuring would look
@@ -1026,7 +1038,7 @@ class ActorMetricsIntegrationTest {
             jdbcTemplate.update("DELETE FROM work_item_events WHERE work_item_id = ?", theirs);
             seedReferenceTimeline(theirs, strangerActorId);
 
-            authenticate(ADMIN, null);
+            authenticateSession(ADMIN);
 
             JsonNode narrowed = metricsJson(windowQuery() + "&projectId=" + publicProjectId);
             assertThat(narrowed.get("scope").asText()).isEqualTo(ActorMetricsResponseDTO.SCOPE_PROJECT);

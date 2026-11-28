@@ -1037,4 +1037,245 @@ class WorkItemLeaseIntegrationTest {
                     List.of("secret", "label"));
         }
     }
+
+    /**
+     * WIKI4AI-215: the holder can hand an item back, on purpose, with a reason.
+     *
+     * <p>The two halves of the card are tested from opposite sides. {@code renew} is the
+     * heartbeat that keeps a long run from losing the claim, so its assertions are about
+     * the lease moving forward and about a foreign actor being refused. {@code release}
+     * is the opposite operation, and its assertions are about what a release must NOT be:
+     * a silent status edit. The comment is asserted in the same test as the state change,
+     * because the card asks for them together — an item back in the pool with no sentence
+     * explaining it is the failure the card names.
+     */
+    @Nested
+    @DisplayName("WIKI4AI-215: renew heartbeat and release by the holder")
+    class RenewAndRelease {
+
+        /** Claim a fresh item and return its id, held by {@code agentActorId}. */
+        private Long claimFreshItem() throws Exception {
+            Long id = createItem("WI215 item", publicProjectId, WorkItem.STATUS_READY, null);
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/claim"))
+                    .andExpect(status().isOk());
+            return id;
+        }
+
+        private String claimTokenOf(Long id) {
+            return reload(id).getClaimToken();
+        }
+
+        private JsonNode commentsOf(Long id) throws Exception {
+            MvcResult result = mockMvc.perform(get("/api/v1/work-items/" + id + "/comments"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            return objectMapper.readTree(result.getResponse().getContentAsString()).get("content");
+        }
+
+        @Test
+        @DisplayName("AC: claim → renew → release; the item is ready again and the reason is a comment")
+        void claimRenewRelease() throws Exception {
+            Long id = claimFreshItem();
+            LocalDateTime firstLease = reload(id).getLeaseExpiresAt();
+            String firstToken = claimTokenOf(id);
+
+            // renew: no body. The holder is the actor of the credential.
+            MvcResult renewed = mockMvc.perform(post("/api/v1/work-items/" + id + "/lease"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.leaseExpiresAt").exists())
+                    .andExpect(jsonPath("$.assigneeActorId").value(agentActorId))
+                    .andReturn();
+            assertThat(reload(id).getLeaseExpiresAt())
+                    .as("a renewal pushes the expiry forward, it never shortens it")
+                    .isAfter(firstLease);
+            assertThat(claimTokenOf(id))
+                    .as("renewing is not re-claiming: the token of the lease survives")
+                    .isEqualTo(firstToken);
+            assertThat(objectMapper.readTree(renewed.getResponse().getContentAsString())
+                    .get("claimToken").asText()).isEqualTo(firstToken);
+
+            // release: back to the pool, with a comment.
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"waiting on the second manager for the migration\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.assigneeActorId").doesNotExist())
+                    .andExpect(jsonPath("$.leaseExpiresAt").doesNotExist());
+
+            WorkItem item = reload(id);
+            assertThat(item.getStatus()).isEqualTo(WorkItem.STATUS_READY);
+            assertThat(item.getAssigneeActorId()).isNull();
+            assertThat(item.getClaimToken()).isNull();
+            assertThat(item.getLeaseExpiresAt()).isNull();
+
+            // The comment is the other half of the AC, and it names the who and the why.
+            // WIKI4AI-249: the claim itself now writes a thread entry too, so the
+            // release comment is the second of the two — the claim comment precedes it.
+            JsonNode content = commentsOf(id);
+            assertThat(content).hasSize(2);
+            assertThat(content.get(0).get("payload").get("to_status").asText())
+                    .isEqualTo(WorkItem.STATUS_CLAIMED);
+            JsonNode comment = content.get(1);
+            assertThat(comment.get("kind").asText()).isEqualTo("status");
+            assertThat(comment.get("body").asText())
+                    .contains("wi142-agent")
+                    .contains("waiting on the second manager for the migration");
+            assertThat(comment.get("payload").get("previous_status").asText()).isEqualTo("claimed");
+            assertThat(comment.get("payload").get("released_by_actor_id").asLong()).isEqualTo(agentActorId);
+
+            // The timeline says the same thing, attributed to the actor who chose it.
+            mockMvc.perform(get("/api/v1/work-items/" + id + "/events"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[?(@.event == 'claim_released')].toStatus",
+                            org.hamcrest.Matchers.contains("ready")))
+                    .andExpect(jsonPath("$.content[?(@.event == 'claim_released')].fromStatus",
+                            org.hamcrest.Matchers.contains("claimed")));
+        }
+
+        @Test
+        @DisplayName("a released item can be claimed again — by the same actor or by another one")
+        void releaseReturnsTheItemToThePool() throws Exception {
+            Long id = claimFreshItem();
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"parked for tonight, taking another card\"}"))
+                    .andExpect(status().isOk());
+
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/claim"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.assigneeActorId").value(agentActorId));
+        }
+
+        @Test
+        @DisplayName("AC: release from 'running' works although the transition table refuses running → ready")
+        void releaseFromRunningBypassesTheTransitionTable() throws Exception {
+            Long id = claimFreshItem();
+            putStatus(id, WorkItem.STATUS_RUNNING);
+            assertThat(reload(id).getStatus()).isEqualTo(WorkItem.STATUS_RUNNING);
+
+            // The same move as a status edit is refused — the pre-existing rule this
+            // endpoint exists rather than works around.
+            mockMvc.perform(put("/api/v1/work-items/" + id)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"status\":\"ready\"}"))
+                    .andExpect(status().isConflict());
+
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"blocked on a decision, handing it back\"}"))
+                    .andExpect(status().isOk());
+
+            WorkItem item = reload(id);
+            assertThat(item.getStatus()).isEqualTo(WorkItem.STATUS_READY);
+            assertThat(item.getAssigneeActorId()).isNull();
+        }
+
+        @Test
+        @DisplayName("AC: renew of an item held by somebody else is 403 and changes nothing")
+        void foreignActorCannotRenew() throws Exception {
+            Long id = claimFreshItem();
+            LocalDateTime lease = reload(id).getLeaseExpiresAt();
+
+            authenticate(OWNER, agentBActorId);
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/lease"))
+                    .andExpect(status().isForbidden());
+
+            WorkItem item = reload(id);
+            assertThat(item.getAssigneeActorId()).isEqualTo(agentActorId);
+            assertThat(item.getLeaseExpiresAt()).isEqualTo(lease);
+        }
+
+        @Test
+        @DisplayName("AC: release of an item held by somebody else is 403 and the hold survives")
+        void foreignActorCannotRelease() throws Exception {
+            Long id = claimFreshItem();
+
+            authenticate(OWNER, agentBActorId);
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"taking this one over\"}"))
+                    .andExpect(status().isForbidden());
+
+            WorkItem item = reload(id);
+            assertThat(item.getStatus()).isEqualTo(WorkItem.STATUS_CLAIMED);
+            assertThat(item.getAssigneeActorId()).isEqualTo(agentActorId);
+            assertThat(item.getClaimToken()).isNotNull();
+
+            // And the refusal wrote nothing: a rejected release leaves no comment.
+            // WIKI4AI-249: claimFreshItem() left its own 'ready → claimed' entry; the
+            // refused release adds nothing on top of it.
+            assertThat(commentsOf(id))
+                    .singleElement()
+                    .satisfies(c -> assertThat(c.get("payload").get("to_status").asText())
+                            .isEqualTo(WorkItem.STATUS_CLAIMED));
+        }
+
+        @Test
+        @DisplayName("AC: a release without a reason is 400 and the item stays held")
+        void releaseRequiresAReason() throws Exception {
+            Long id = claimFreshItem();
+
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{}"))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"   \"}"))
+                    .andExpect(status().isBadRequest());
+            // No body at all: the service answers, not Spring's missing-body 400.
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/release"))
+                    .andExpect(status().isBadRequest());
+
+            WorkItem item = reload(id);
+            assertThat(item.getStatus()).isEqualTo(WorkItem.STATUS_CLAIMED);
+            assertThat(item.getAssigneeActorId()).isEqualTo(agentActorId);
+        }
+
+        @Test
+        @DisplayName("an item nobody holds cannot be released — 409, not a silent success")
+        void releaseOfAnUnheldItemIsConflict() throws Exception {
+            Long id = createItem("WI215 unheld", publicProjectId, WorkItem.STATUS_READY, null);
+
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"nothing to say\"}"))
+                    .andExpect(status().isConflict());
+
+            assertThat(reload(id).getStatus()).isEqualTo(WorkItem.STATUS_READY);
+        }
+
+        @Test
+        @DisplayName("a lease the reaper already took back cannot be released by the late holder")
+        void reapedLeaseIsNotReleasable() throws Exception {
+            Long id = claimFreshItem();
+            jdbcTemplate.update("UPDATE work_items SET lease_expires_at = ? WHERE id = ?",
+                    java.sql.Timestamp.valueOf(LocalDateTime.now().minusMinutes(5)), id);
+            assertThat(leaseReaper.releaseExpired()).isEqualTo(1);
+
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"thought I still held it\"}"))
+                    .andExpect(status().isConflict());
+
+            // The reaper's own trail stands; the late caller adds nothing to it.
+            // WIKI4AI-249: the only comment is the claim entry of claimFreshItem().
+            assertThat(commentsOf(id))
+                    .singleElement()
+                    .satisfies(c -> assertThat(c.get("payload").get("to_status").asText())
+                            .isEqualTo(WorkItem.STATUS_CLAIMED));
+        }
+
+        @Test
+        @DisplayName("renew after the reaper swept the lease is 409")
+        void renewAfterReapIsConflict() throws Exception {
+            Long id = claimFreshItem();
+            jdbcTemplate.update("UPDATE work_items SET lease_expires_at = ? WHERE id = ?",
+                    java.sql.Timestamp.valueOf(LocalDateTime.now().minusMinutes(5)), id);
+            assertThat(leaseReaper.releaseExpired()).isEqualTo(1);
+
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/lease"))
+                    .andExpect(status().isConflict());
+        }
+    }
 }

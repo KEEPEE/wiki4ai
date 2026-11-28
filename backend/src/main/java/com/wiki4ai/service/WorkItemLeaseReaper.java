@@ -80,5 +80,35 @@ public class WorkItemLeaseReaper {
             log.error("Work item lease sweep failed; it will run again on the next tick: {}",
                     e.getMessage(), e);
         }
+        warnExpiring();
+    }
+
+    /**
+     * WIKI4AI-214: tell a holder whose lease is about to expire that it is about to expire.
+     *
+     * <p>Same tick, separate pass, separate try — separate because the two halves fail
+     * differently and mean different things. A reaper that did not run leaves items stuck in
+     * somebody's hands; a warner that did not run leaves holders surprised. Logging both
+     * under one message would make the second look like the first, and warning before the
+     * release would warn about leases this very tick is about to take away.</p>
+     *
+     * <p>Running on the same schedule as the release pass is what bounds how late a warning
+     * can arrive: with a 60-second sweep and a 10-minute horizon, a holder is told between
+     * ten and nine minutes before its TTL passes.</p>
+     *
+     * @return the number of warnings appended
+     */
+    public int warnExpiring() {
+        try {
+            int warned = workItemService.warnExpiringLeases();
+            if (warned > 0) {
+                log.info("Work item lease sweep warned {} holder(s) about an expiring lease", warned);
+            }
+            return warned;
+        } catch (RuntimeException e) {
+            log.error("Work item lease warning pass failed; it will run again on the next tick: {}",
+                    e.getMessage(), e);
+            return 0;
+        }
     }
 }

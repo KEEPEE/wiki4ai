@@ -36,6 +36,13 @@ public class TokenCreateRequestDTO {
      * Optional scopes, e.g. {@code ["read", "write"]}. Null or empty means the
      * default scopes. An unknown scope is rejected with 400; asking for
      * {@code admin} on a token bound to an agent actor is rejected with 400 too.
+     * <p>
+     * WIKI4AI-264: the vault is default-deny for every {@code w4a_} token. To let an
+     * agent read named entries, a human adds a vault grant to this list:
+     * {@code "vault:read:24"} or {@code "vault:read:24,89"} for entry ids, or
+     * {@code "vault:group:/work"} for everything under a group path. Malformed grants
+     * are rejected with 400 at issue time; vault writes have no scope and stay
+     * human-only.
      */
     private List<String> scopes;
 

@@ -53,6 +53,9 @@ public class VaultService {
                     .title(dto.getTitle())
                     .url(dto.getUrl())
                     .groupPath(dto.getGroupPath())
+                    // WIKI4AI-264: null from a client that does not know the flag reads
+                    // as false on create — "not flagged" and "not stated" are one state.
+                    .sensitive(Boolean.TRUE.equals(dto.getSensitive()))
                     .cryptoVersion(2)
                     .keyId(dto.getKeyId())
                     .entryUuid(parseEntryUuid(dto.getEntryUuid()))
@@ -80,6 +83,8 @@ public class VaultService {
                 .notesEncrypted(notesEncrypted)
                 .url(dto.getUrl())
                 .groupPath(dto.getGroupPath())
+                // WIKI4AI-264: same rule as the v2 create above.
+                .sensitive(Boolean.TRUE.equals(dto.getSensitive()))
                 .iv(extractIv(dto.getPasswordEncrypted()))
                 .build();
 
@@ -147,6 +152,12 @@ public class VaultService {
             entry.setTitle(dto.getTitle());
             entry.setUrl(dto.getUrl());
             entry.setGroupPath(dto.getGroupPath());
+            // WIKI4AI-264: null means "not stated" and leaves the flag alone — the
+            // current frontend updates entries without ever naming this field, and an
+            // update from it must not silently clear a flag a human set.
+            if (dto.getSensitive() != null) {
+                entry.setSensitive(dto.getSensitive());
+            }
             entry.setUsernameV2(decodeV2Field(dto.getUsernameV2(), "usernameV2"));
             entry.setPasswordV2(decodeV2Field(dto.getPasswordV2(), "passwordV2"));
             entry.setNotesV2(decodeV2Field(dto.getNotesV2(), "notesV2"));
@@ -183,6 +194,10 @@ public class VaultService {
         entry.setNotesEncrypted(notesEncrypted);
         entry.setUrl(dto.getUrl());
         entry.setGroupPath(dto.getGroupPath());
+        // WIKI4AI-264: same tri-state rule as the v2 branch above.
+        if (dto.getSensitive() != null) {
+            entry.setSensitive(dto.getSensitive());
+        }
         entry.setIv(extractIv(dto.getPasswordEncrypted()));
 
         VaultEntry saved = vaultEntryRepository.save(entry);
@@ -381,6 +396,9 @@ public class VaultService {
                 .notesEncrypted(toEncryptedField(entry.getNotesEncrypted(), entry.getIv()))
                 .url(entry.getUrl())
                 .groupPath(entry.getGroupPath())
+                // WIKI4AI-264: the human's sensitive flag, read by the audit path and
+                // by any client that learned the field; additive like cryptoVersion.
+                .sensitive(entry.isSensitive())
                 .createdAt(entry.getCreatedAt())
                 .updatedAt(entry.getUpdatedAt())
                 // WIKI4AI-197 (D1): the v2 half of the row, alongside the v1 fields

@@ -1,12 +1,19 @@
 package com.wiki4ai.controller;
 
 import com.wiki4ai.exception.BadRequestException;
+import com.wiki4ai.exception.CapacityConflictException;
 import com.wiki4ai.exception.CommentContractException;
 import com.wiki4ai.exception.ContentEditException;
+import com.wiki4ai.exception.DefinitionOfDoneException;
 import com.wiki4ai.exception.DocumentVersionConflictException;
+import com.wiki4ai.exception.ExternalAdapterException;
+import com.wiki4ai.exception.ExternalIssueNotFoundException;
 import com.wiki4ai.exception.RateLimitExceededException;
 import com.wiki4ai.exception.RegistrationDisabledException;
+import com.wiki4ai.exception.SecretsRejectedException;
 import com.wiki4ai.exception.SetupAlreadyCompletedException;
+import com.wiki4ai.exception.UnmappableExternalRefException;
+import com.wiki4ai.exception.VaultScopeRequiredException;
 import com.wiki4ai.exception.VaultV2ConflictException;
 import com.wiki4ai.model.Document;
 import com.wiki4ai.repository.DocumentRepository;
@@ -29,8 +36,13 @@ import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -51,19 +63,203 @@ public class GlobalExceptionHandler {
     @Autowired(required = false)
     private DocumentRepository documentRepository;
 
+    // ── WIKI4AI-248: every 400 names the field it is about ──────────────────────
+
+    /**
+     * WIKI4AI-248: the key every 400 body carries beside {@code message} — an array of
+     * {@code {"field": "...", "message": "..."}} objects, one per field the client has
+     * to change.
+     * <p>
+     * <b>Additive, and that is the whole design.</b> {@code error}, {@code message},
+     * {@code status} and {@code timestamp} keep their exact previous values wherever
+     * they had one; a consumer that reads only {@code message} sees the same sentence it
+     * saw before. The one thing that stops being possible is an empty {@code message}:
+     * where a handler had nothing to say (bean validation answered
+     * {@code POST /api/v1/actors} with an {@code errors} map and no {@code message} at
+     * all), the summary of {@code fieldErrors} is written into it.
+     * <p>
+     * It lives here, in the one {@code @RestControllerAdvice}, and not in the
+     * controllers: the array is built by {@link #fieldErrorsArray} from whatever the
+     * handler knows, so a new endpoint gets it for free instead of copying a builder.
+     */
+    static final String FIELD_ERRORS_KEY = "fieldErrors";
+
+    /**
+     * Field names a message states in one of the shapes this codebase writes. The
+     * shapes are listed rather than inferred from prose because prose lies about the
+     * JSON key: "Actor id is required" would hand a client a field called {@code id}.
+     * A throw site that knows its field declares it on the exception
+     * ({@link BadRequestException}); this is the fallback for the ones that do not, and
+     * it only ever reads a name the message itself quotes or names as the subject.
+     */
+    private static final List<Pattern> FIELD_PATTERNS = List.of(
+            // "Parameter 'x' …" / "Field 'x' …" name the key outright, whatever the rest of
+            // the sentence says ("… is required", "… must be a number").
+            Pattern.compile("^Parameter '([A-Za-z_][A-Za-z0-9_.-]*)'"),
+            Pattern.compile("^Field '([A-Za-z_][A-Za-z0-9_.-]*)'"),
+            Pattern.compile("^Invalid value for (?:parameter|field) '([A-Za-z_][A-Za-z0-9_.-]*)'"),
+            Pattern.compile("^Unknown ([A-Za-z_][A-Za-z0-9_-]*) '[^']*"),
+            Pattern.compile("^Invalid ([A-Za-z_][A-Za-z0-9_-]*) '[^']*"),
+            Pattern.compile("^'([A-Za-z_][A-Za-z0-9_.-]*)' is required"));
+
+    /** {@code Invalid payload field: 'x' must be …; 'y' must be …} — one entry per key. */
+    private static final Pattern PAYLOAD_FIELD = Pattern.compile("'([A-Za-z_][A-Za-z0-9_.-]*)'");
+
+    /**
+     * Field name used when a 400 cannot be attributed to any field of the request.
+     * Honest over precise: the message still says what is wrong, but the handler will
+     * not invent a key the client never sent.
+     */
+    private static final String WHOLE_REQUEST_FIELD = "request";
+
+    /**
+     * The {@code fieldErrors} array for a field → message map, in the map's order.
+     * Every entry has both keys, so a consumer can iterate without branching.
+     */
+    private static List<Map<String, Object>> fieldErrorsArray(Map<String, String> fields) {
+        List<Map<String, Object>> entries = new ArrayList<>();
+        for (Map.Entry<String, String> field : fields.entrySet()) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("field", field.getKey());
+            // An entry with an empty message is the bug this card is about, so it is
+            // not allowed to reappear one level down: the entry says its own field.
+            entry.put("message", field.getValue() != null && !field.getValue().isBlank()
+                    ? field.getValue()
+                    : "Invalid value for field '" + field.getKey() + "'");
+            entries.add(entry);
+        }
+        return entries;
+    }
+
+    /**
+     * One sentence out of the field entries — used only where the handler had no
+     * {@code message} of its own, so an existing message is never rewritten.
+     * <p>
+     * One entry repeats its own message ("Actor handle is required"), which is what a
+     * client of the old body would have wanted to read; several are joined, prefixed
+     * once. With nothing to summarize the sentence is still non-empty, because the
+     * point of this half of the card is that {@code message} stops being blank.
+     */
+    private static String summarizeFieldErrors(Map<String, String> fields) {
+        if (fields == null || fields.isEmpty()) {
+            return "Invalid request";
+        }
+        if (fields.size() == 1) {
+            Map.Entry<String, String> only = fields.entrySet().iterator().next();
+            String message = only.getValue();
+            return message != null && !message.isBlank()
+                    ? message
+                    : "Invalid value for field '" + only.getKey() + "'";
+        }
+        return "Invalid request: " + fields.values().stream()
+                .map(message -> message != null ? message : "")
+                .collect(Collectors.joining("; "));
+    }
+
+    /**
+     * A one-entry field map for a handler that knows the field but has no map to
+     * carry. Keeps every 400 body built the same way.
+     */
+    private static Map<String, String> singleField(String field, String message) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put(field != null ? field : WHOLE_REQUEST_FIELD, message != null ? message : "");
+        return fields;
+    }
+
+    /**
+     * Best-effort attribution of a message that carries no structured field: read the
+     * field name out of the message when it states one in a shape this codebase
+     * produces, otherwise say the request as a whole. The map is empty only when the
+     * message is empty too — there is then nothing to attribute, and the handler still
+     * writes a non-empty {@code message} out of the summary.
+     */
+    private static Map<String, String> deriveFieldErrors(String message) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        if (message == null || message.isBlank()) {
+            return fields;
+        }
+        String text = message.trim();
+
+        if (text.startsWith("Invalid payload field: ")) {
+            Matcher keys = PAYLOAD_FIELD.matcher(text);
+            while (keys.find()) {
+                fields.put(keys.group(1), text);
+            }
+            if (!fields.isEmpty()) {
+                return fields;
+            }
+        }
+        for (Pattern pattern : FIELD_PATTERNS) {
+            Matcher matcher = pattern.matcher(text);
+            if (matcher.find()) {
+                fields.put(matcher.group(1), text);
+                return fields;
+            }
+        }
+        fields.put(WHOLE_REQUEST_FIELD, text);
+        return fields;
+    }
+
+    /**
+     * The {@code message} of a 400 body: what the handler said, or — when it said
+     * nothing — the summary of the field entries. WIKI4AI-248: this is the line that
+     * makes an empty {@code message} impossible.
+     */
+    private static String nonBlankMessage(String stated, Map<String, String> fields) {
+        return stated != null && !stated.isBlank() ? stated : summarizeFieldErrors(fields);
+    }
+
     /**
      * Handle validation errors from @Valid annotated request bodies.
      * Returns 400 Bad Request with field-level error details.
      */
+    /**
+     * WIKI4AI-231 MR 2: the external-adapter failure family on the wire. MR 1
+     * left the mapping open ("MR 2's sync engine decides how they surface");
+     * this is that decision: an unaddressable ref is the caller's 400, a
+     * missing tracker issue is 404, an unconfigured or unreachable tracker is
+     * 503 — never a 200 with an empty body, which is the silent skip the card
+     * forbids. Messages are the exception's own; they carry no credential.
+     */
+    @ExceptionHandler(UnmappableExternalRefException.class)
+    public ResponseEntity<Map<String, Object>> handleUnmappableExternalRef(
+            UnmappableExternalRefException ex) {
+        return adapterFailure(HttpStatus.BAD_REQUEST, ex);
+    }
+
+    @ExceptionHandler(ExternalIssueNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleExternalIssueNotFound(
+            ExternalIssueNotFoundException ex) {
+        return adapterFailure(HttpStatus.NOT_FOUND, ex);
+    }
+
+    @ExceptionHandler(ExternalAdapterException.class)
+    public ResponseEntity<Map<String, Object>> handleExternalAdapter(ExternalAdapterException ex) {
+        return adapterFailure(HttpStatus.SERVICE_UNAVAILABLE, ex);
+    }
+
+    private ResponseEntity<Map<String, Object>> adapterFailure(HttpStatus status, RuntimeException ex) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("timestamp", LocalDateTime.now().toString());
+        body.put("status", status.value());
+        body.put("error", status.getReasonPhrase());
+        body.put("message", ex.getMessage());
+        return ResponseEntity.status(status).body(body);
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, Object>> handleValidationExceptions(
             MethodArgumentNotValidException ex) {
 
+        // LinkedHashMap, not toMap()'s HashMap: the map's content is exactly what it
+        // was, but the order the client is told in is now the order the fields were
+        // declared in, which is what fieldErrors below is built from.
         Map<String, String> errors = ex.getBindingResult().getFieldErrors().stream()
                 .collect(Collectors.toMap(
                         fieldError -> fieldError.getField(),
                         fieldError -> fieldError.getDefaultMessage() != null ? fieldError.getDefaultMessage() : "Invalid value",
-                        (existing, replacement) -> existing
+                        (existing, replacement) -> existing,
+                        LinkedHashMap::new
                 ));
 
         Map<String, Object> body = new HashMap<>();
@@ -71,6 +267,11 @@ public class GlobalExceptionHandler {
         body.put("status", HttpStatus.BAD_REQUEST.value());
         body.put("error", "Bad Request");
         body.put("errors", errors);
+        // WIKI4AI-248: 'errors' stays — it is the map consumers already read. What is
+        // new is the same information as an array of {field, message} objects, and a
+        // 'message' for the body that used to have none.
+        body.put(FIELD_ERRORS_KEY, fieldErrorsArray(errors));
+        body.put("message", summarizeFieldErrors(errors));
 
         return ResponseEntity.badRequest().body(body);
     }
@@ -104,6 +305,28 @@ public class GlobalExceptionHandler {
         body.put("timestamp", LocalDateTime.now().toString());
         body.put("status", HttpStatus.FORBIDDEN.value());
         body.put("error", "Forbidden");
+        body.put("message", ex.getMessage());
+
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(body);
+    }
+
+    /**
+     * WIKI4AI-264: an API token reached a vault entry its grants do not cover. Same 403
+     * as the filter-chain refusal of the same rule, and the same machine-readable
+     * {@code code} — an MCP client or CLI must be able to match one code for both halves
+     * of the vault rule instead of parsing prose. The message repeats the code as a
+     * leading token, the convention every other machine-readable refusal in this API uses
+     * ({@code RESULT_COMMENT_REQUIRED}, {@code DEPENDENCY_BLOCKED}).
+     */
+    @ExceptionHandler(VaultScopeRequiredException.class)
+    public ResponseEntity<Map<String, Object>> handleVaultScopeRequired(
+            VaultScopeRequiredException ex) {
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("timestamp", LocalDateTime.now().toString());
+        body.put("status", HttpStatus.FORBIDDEN.value());
+        body.put("error", "Forbidden");
+        body.put("code", VaultScopeRequiredException.CODE);
         body.put("message", ex.getMessage());
 
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(body);
@@ -171,16 +394,24 @@ public class GlobalExceptionHandler {
      * WIKI4AI-96: handle malformed request parameter values (e.g. a date query
      * parameter that is not ISO-formatted). Returns 400 Bad Request instead of
      * falling through to the generic 500 handler.
+     * <p>
+     * WIKI4AI-248: the parameter the client typed is also stated as a field entry —
+     * {@link org.springframework.web.method.annotation.MethodArgumentTypeMismatchException#getName()}
+     * is the parameter of the request, which is the name the client used.
      */
     @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
     public ResponseEntity<Map<String, Object>> handleTypeMismatch(
             org.springframework.web.method.annotation.MethodArgumentTypeMismatchException ex) {
 
+        String message = "Invalid value for parameter '" + ex.getName() + "'";
+        Map<String, String> fields = singleField(ex.getName(), message);
+
         Map<String, Object> body = new HashMap<>();
         body.put("timestamp", LocalDateTime.now().toString());
         body.put("status", HttpStatus.BAD_REQUEST.value());
         body.put("error", "Bad Request");
-        body.put("message", "Invalid value for parameter '" + ex.getName() + "'");
+        body.put("message", message);
+        body.put(FIELD_ERRORS_KEY, fieldErrorsArray(fields));
 
         return ResponseEntity.badRequest().body(body);
     }
@@ -189,18 +420,24 @@ public class GlobalExceptionHandler {
      * Handle content-edit failures (find not found, ambiguous find without
      * replaceAll). Returns 400 Bad Request with the edit index and the number
      * of occurrences so clients can recover without guessing.
+     * <p>
+     * WIKI4AI-248: the field is {@code edits} — the request key the failing entry
+     * lives in, which is the thing the caller has to change.
      */
     @ExceptionHandler(ContentEditException.class)
     public ResponseEntity<Map<String, Object>> handleContentEditException(
             ContentEditException ex) {
 
+        Map<String, String> fields = singleField("edits", ex.getMessage());
+
         Map<String, Object> body = new HashMap<>();
         body.put("timestamp", LocalDateTime.now().toString());
         body.put("status", HttpStatus.BAD_REQUEST.value());
         body.put("error", "Bad Request");
-        body.put("message", ex.getMessage());
+        body.put("message", nonBlankMessage(ex.getMessage(), fields));
         body.put("editIndex", ex.getEditIndex());
         body.put("occurrences", ex.getOccurrences());
+        body.put(FIELD_ERRORS_KEY, fieldErrorsArray(fields));
 
         return ResponseEntity.badRequest().body(body);
     }
@@ -309,16 +546,28 @@ public class GlobalExceptionHandler {
     /**
      * Handle service-layer bad request exceptions (e.g., no field provided in an
      * update payload, blank title). Returns 400 Bad Request with the message.
+     * <p>
+     * WIKI4AI-248: the body also carries {@code fieldErrors}. The field comes from the
+     * exception when the throw site declared one, and from the message otherwise; the
+     * {@code message} itself is written exactly as the service said it, with one
+     * exception — when the service said nothing, the summary of the field entries is
+     * written instead, because a 400 with an empty {@code message} tells the client
+     * nothing to fix.
      */
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<Map<String, Object>> handleBadRequest(
             BadRequestException ex) {
 
+        Map<String, String> fields = ex.getFieldErrors().isEmpty()
+                ? deriveFieldErrors(ex.getMessage())
+                : ex.getFieldErrors();
+
         Map<String, Object> body = new HashMap<>();
         body.put("timestamp", LocalDateTime.now().toString());
         body.put("status", HttpStatus.BAD_REQUEST.value());
         body.put("error", "Bad Request");
-        body.put("message", ex.getMessage());
+        body.put("message", nonBlankMessage(ex.getMessage(), fields));
+        body.put(FIELD_ERRORS_KEY, fieldErrorsArray(fields));
 
         return ResponseEntity.badRequest().body(body);
     }
@@ -351,6 +600,51 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * WIKI4AI-219: a reservation refused because the resource is enabled but has no
+     * room for what was asked.
+     *
+     * <p>The four keys every error body here already carries are unchanged, and the
+     * message is the sentence {@code ResourceService} has always thrown (D-85). What is
+     * added is the part that makes the answer actionable: {@code heldBy} names the
+     * live holdings — an ARRAY, because a resource with capacity &gt; 1 is usually held
+     * by several actors and naming one of them would be a guess — and {@code until} is
+     * the latest {@code expiresAt} among them.
+     *
+     * <p>{@code until} is the moment after which the resource is certainly free in
+     * full. It is NOT the moment a slot becomes free for this caller: another actor can
+     * take what frees up first, and a new holding can push the busy period further out.
+     * A caller that waits until {@code until} still has to try, and still can lose.
+     */
+    @ExceptionHandler(CapacityConflictException.class)
+    public ResponseEntity<Map<String, Object>> handleCapacityConflict(CapacityConflictException ex) {
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("timestamp", LocalDateTime.now().toString());
+        body.put("status", HttpStatus.CONFLICT.value());
+        body.put("error", "Conflict");
+        body.put("message", ex.getMessage());
+        body.put("resourceKey", ex.getResourceKey());
+        body.put("requestedSlots", ex.getRequestedSlots());
+        body.put("availableSlots", ex.getAvailableSlots());
+
+        List<Map<String, Object>> heldBy = new ArrayList<>();
+        for (CapacityConflictException.Holder holder : ex.getHolders()) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("actorId", holder.actorId());
+            entry.put("handle", holder.handle());
+            entry.put("slots", holder.slots());
+            entry.put("until", holder.expiresAt() == null ? null : holder.expiresAt().toString());
+            heldBy.add(entry);
+        }
+        body.put("heldBy", heldBy);
+        if (ex.getUntil() != null) {
+            body.put("until", ex.getUntil().toString());
+        }
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+    }
+
+    /**
      * Handle illegal argument exceptions (e.g., duplicate name, invalid file format).
      * Returns 403 Forbidden for ownership violations, 409 Conflict for business rule violations,
      * or 400 Bad Request for validation errors.
@@ -372,6 +666,9 @@ public class GlobalExceptionHandler {
             // Validation errors -> 400
             body.put("status", HttpStatus.BAD_REQUEST.value());
             body.put("error", "Bad Request");
+            // WIKI4AI-248: only the 400 branch gets fieldErrors — 403 and 409 are not
+            // "a field of your request is wrong" and must not start claiming they are.
+            body.put(FIELD_ERRORS_KEY, fieldErrorsArray(singleField("file", message)));
         } else {
             // Business rule violations -> 409
             body.put("status", HttpStatus.CONFLICT.value());
@@ -409,11 +706,15 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleMultipartException(
             MultipartException ex) {
 
+        String message = "Invalid file upload request: " + ex.getMessage();
+        Map<String, String> fields = singleField("file", message);
+
         Map<String, Object> body = new HashMap<>();
         body.put("timestamp", LocalDateTime.now().toString());
         body.put("status", HttpStatus.BAD_REQUEST.value());
         body.put("error", "Bad Request");
-        body.put("message", "Invalid file upload request: " + ex.getMessage());
+        body.put("message", message);
+        body.put(FIELD_ERRORS_KEY, fieldErrorsArray(fields));
 
         return ResponseEntity.badRequest().body(body);
     }
@@ -476,6 +777,62 @@ public class GlobalExceptionHandler {
         body.put("message", ex.getMessage());
         body.put("kind", ex.getKind());
         body.put("violations", ex.getViolations());
+
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(body);
+    }
+
+    /**
+     * WIKI4AI-234: handle a write whose text carries a secret. 422 for the same
+     * reason as the comment contract: the request was parsed and understood, its
+     * content just breaks the no-secrets rule of the coordination layer.
+     * <p>
+     * <b>Addition, not re-mapping</b> — {@link SecretsRejectedException} extends
+     * RuntimeException directly and is thrown by exactly one class
+     * ({@code SecretGuardService}), so no existing mapping changes.
+     * <p>
+     * The body names each finding by KIND and POSITION only. It never quotes the
+     * matched value: an error channel is exactly where a leaked secret must not
+     * land a second time.
+     */
+    @ExceptionHandler(SecretsRejectedException.class)
+    @ResponseStatus(HttpStatus.UNPROCESSABLE_ENTITY)
+    public ResponseEntity<Map<String, Object>> handleSecretsRejected(
+            SecretsRejectedException ex) {
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("timestamp", LocalDateTime.now().toString());
+        body.put("status", HttpStatus.UNPROCESSABLE_ENTITY.value());
+        body.put("error", "Unprocessable Entity");
+        body.put("message", ex.getMessage());
+        body.put("findings", ex.getFindings());
+
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(body);
+    }
+
+    /**
+     * WIKI4AI-236 vrstva 2: handle a {@code done} transition that the item's
+     * project forbids by its definition of done. 422 — the card's own word — for
+     * the same reason as the two handlers above: the request was parsed and
+     * understood, and the item simply does not carry what the project's definition
+     * demands. WIKI4AI-150's 409 ({@code RESULT_COMMENT_REQUIRED}) is untouched
+     * and still answers "no result comment at all"; this one answers "the result
+     * is not what this project calls done".
+     * <p>
+     * <b>Addition, not re-mapping</b> — {@link DefinitionOfDoneException} extends
+     * RuntimeException directly and is thrown by exactly one method
+     * ({@code WorkItemService.requireDefinitionOfDoneForDone}), which runs only
+     * for projects that carry a definition. No existing mapping changes.
+     */
+    @ExceptionHandler(DefinitionOfDoneException.class)
+    @ResponseStatus(HttpStatus.UNPROCESSABLE_ENTITY)
+    public ResponseEntity<Map<String, Object>> handleDefinitionOfDone(
+            DefinitionOfDoneException ex) {
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("timestamp", LocalDateTime.now().toString());
+        body.put("status", HttpStatus.UNPROCESSABLE_ENTITY.value());
+        body.put("error", "Unprocessable Entity");
+        body.put("message", ex.getMessage());
 
         return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(body);
     }

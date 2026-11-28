@@ -6,10 +6,14 @@
 
 /* ── Modal overlay + panel ─────────────────────────────────── */
 
+/* WIKI4AI-207: scrim bol natvrdo rgba(5,5,12,.7) — v glass-light tmavý závoj
+   mimo identitu. --scrim je per-identita token (stráž vyžaduje alfa ≥ .5) a
+   presne ho používa shell modalu v components.css (::backdrop). Panel ide na
+   --shadow-card-strong, teda ten istý elevačný token ako .modal-content. */
 .cal-modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(5, 5, 12, 0.7);
+  background: var(--scrim);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   display: flex;
@@ -23,7 +27,7 @@
   background: var(--dark-2);
   border: 1px solid var(--glass-border);
   border-radius: 16px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--top-line) inset;
+  box-shadow: var(--shadow-card-strong), 0 0 0 1px var(--top-line) inset;
   width: 100%;
   max-width: 560px;
   max-height: calc(100vh - 2rem);

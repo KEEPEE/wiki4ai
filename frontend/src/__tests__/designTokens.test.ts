@@ -41,8 +41,15 @@ function stripComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' ')
 }
 
-/** `#hex`, `rgb(`, `rgba(` — presne to, čo musí žiť v `tokens.css`. */
-const HARD_COLOR = /#[0-9a-fA-F]{3,8}\b|\brgba?\(/g
+/**
+ * `#hex`, `rgb(`, `rgba(` — presne to, čo musí žiť v `tokens.css`.
+ * WIKI4AI-207: zavreté okno funkčných farieb. Ratchet počítal len hex+rgb,
+ * takže `hsl(160 70% 50%)` / `oklch(0.7 0.2 160)` by prešlo ako „žiadna
+ * farba" a nová hardcodovaná hodnota by nesčervenieila. Nameraný stav
+ * obsahuje 0 výskytov týchto funkcií, preto rozšírenie nemení žiadny budget
+ * — len zakáže ich prvý výskyt (nová hodnota = červená).
+ */
+const HARD_COLOR = /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|\b(?:oklch|lab|lch)\(/g
 
 /**
  * Mená farieb (`color: white`) — `HARD_COLOR` nevidí `DocumentEditor.css:118`
@@ -80,34 +87,63 @@ function countColors(css: string): number {
  * Tieň je `--glass-shadow` (per-identita), stavy idú cez
  * `--color-*-border` + `--{ok,error,info}-glow`, ktoré sa od sémantickej
  * trojice odvádzajú `color-mix()` — teda bez jediného nového čísla.
+ * WIKI4AI-207 (REV-4): 89 → 54 → 29 — druhý krok: identity-sloty. Fialka
+ * nexaverse accentu rgba(157,78,221) a emerald glow rgba(52,211,153) stáli
+ * natvrdo vedľa `color: var(--accent)`/`var(--success)` — prvok svietil
+ * odtieňom inej identity. Idú cez color-mix nad tým istým tokenom v tom
+ * istom alfa rozsahu. `#8b8fa3` v Login.css bol fallback na TOKEN, KTORÝ
+ * NEEXISTUJE (--color-text-muted) — fallback bol live farba, mizne v prospech
+ * `var(--text-muted)`. Zostávajúcich 29: 26 neutrálnych alfa tieňov/scrimov
+ * (bez identity), slate border, `#7ad7ff` v gradiente (karta: vedomé) a 2×
+ * `#0000` v Tailwind preflighti. Zvyšok chromatických (MarkdownToolbar,
+ * EventFormModal scrim, zvyšok Profile) putuje do Jiry ako ďalší krok.
+ * WIKI4AI-207 (krok 3): 29 → 21 — `MarkdownToolbar.css` 6 → 0 a
+ * `EventFormModal.css` 2 → 0. Scan ukázal, že všetkých 6 v toolbari boli
+ * NEUTRÁLNE alfa tiene (karta ich súpisovala medzi chromatickými — faktická
+ * korekcia). Scrim `rgba(5,5,12,.7)` ide na `--scrim` (predpísané kartou,
+ * per-identita, alfa podlaha .5 strážou). Tiene idú po existujúcej elevačnej
+ * škále `--glass-shadow` / `--shadow-3` / `--shadow-card-strong` — žiadny
+ * nový token, žiadne nové číslo. Zostáva 21: 17 neutrálnych čiernych alfa
+ * tieňov, slate border, `#7ad7ff`, 2× `#0000` v preflighte.
+ *
+ * Pôvodný krok 89 → 54: sémantická stavová trojica. Stránky si písali
+ * Tailwind paletu natvrdo (red-500 rgba(239,68,68), amber-500, green-500,
+ * blue-500, error rgba(255,71,87)) a obchádzali identity-tokeny
+ * --color-{success,error,warning,info}-{bg,border,text}. Pozadie (10–12 % mix)
+ * a border (30–32 % mix) idú priamo po nich; alfy mimo ich rozsah (0.45–0.7
+ * border, 0.12 glow) používajú recept color-mix(in srgb, var(--warn) N%,
+ * transparent) — token, nie nové číslo. Zmeny vizuálu v sklenenej identite sú
+ * ZÁMER (hardcodovaný odtieň bol dl, nie referencia), nie neutrálna výmena.
+ * Zostáva 2: slate border zrušenej token položky v Profile.css (neutrál) a
+ * tieň v PlantUmlDiagram.css; zvyšné chromatické hodnoty putujú do Jiry.
  */
 const HARD_COLOR_BUDGET: Record<string, number> = {
   'components/Breadcrumb.css': 1,
-  'components/DocumentLinks.css': 1,
-  'components/EventFormModal.css': 2,
+  'components/DocumentLinks.css': 0,
+  'components/EventFormModal.css': 0,
   'components/GraphView.css': 1,
   'components/Layout.css': 1,
-  'components/MarkdownToolbar.css': 6,
+  'components/MarkdownToolbar.css': 0,
   'components/Menu.css': 2,
-  'components/MermaidDiagram.css': 3,
-  'components/PlantUmlDiagram.css': 4,
+  'components/MermaidDiagram.css': 0,
+  'components/PlantUmlDiagram.css': 1,
   'components/SidebarNav.css': 1,
   'components/Toast.css': 0,
   'pages/AdminUsers.css': 2,
-  'pages/AgentsPage.css': 3,
-  'pages/BoardPage.css': 3,
-  'pages/Dashboard.css': 1,
+  'pages/AgentsPage.css': 0,
+  'pages/BoardPage.css': 0,
+  'pages/Dashboard.css': 0,
   'pages/DocumentViewer.css': 1,
-  'pages/Login.css': 2,
-  'pages/MetricsPage.css': 3,
+  'pages/Login.css': 1,
+  'pages/MetricsPage.css': 0,
   'pages/NotFound.css': 1,
-  'pages/Profile.css': 18,
-  'pages/ProjectDetail.css': 9,
-  'pages/ProjectSettings.css': 2,
-  'pages/ResourcesPage.css': 4,
-  'pages/SearchPage.css': 2,
-  'pages/VaultPage.css': 9,
-  'pages/WorkItemDetailPage.css': 5,
+  'pages/Profile.css': 2,
+  'pages/ProjectDetail.css': 2,
+  'pages/ProjectSettings.css': 0,
+  'pages/ResourcesPage.css': 1,
+  'pages/SearchPage.css': 0,
+  'pages/VaultPage.css': 2,
+  'pages/WorkItemDetailPage.css': 0,
   'styles/base.css': 2,
 }
 
@@ -327,6 +363,22 @@ describe('farby mimo tokens.css — ratchet', () => {
        by regex zaličil polovicu appky */
     expect(countColors('a { white-space: nowrap; box-shadow: 0 0 4px var(--glow-cyan) }')).toBe(0)
     expect(countColors('a { background: rgba(0, 0, 0, 0.5) }')).toBe(1)
+  })
+
+  /* WIKI4AI-207: funkčné farieb (hsl/hsla/oklch/lab/lch) sú tvrdé farby ako
+     hex — odtieň natvrdo, ktorý sa neprekreslí pri zmene identity. Kto by
+     niekedy napísal `hsl(...)` mimo `tokens.css`, musí dostať červenú. */
+  it('funkčné farebné funkcie počítame — inak `hsl(…)` prejde ako žiadna farba', () => {
+    expect(countColors('a { color: hsl(160 70% 50%) }')).toBe(1)
+    expect(countColors('a { color: hsla(160, 70%, 50%, 0.5) }')).toBe(1)
+    expect(countColors('a { color: oklch(0.7 0.2 160) }')).toBe(1)
+    expect(countColors('a { color: lab(40 5 6) }')).toBe(1)
+    expect(countColors('a { color: lch(40 5 60) }')).toBe(1)
+    /* tokeny a ich deriváty ZOSTÁVajú zadarmo — inak by stráž zakázala
+       `color-mix(in srgb, var(--warn) 45%, transparent)`, čo je predpísaný
+       recept WIKI4AI-207 pre alfy, ktoré sémantická trojica nepokrýva */
+    expect(countColors('a { background: color-mix(in srgb, var(--warn) 45%, transparent) }')).toBe(0)
+    expect(countColors('a { color: var(--color-error-border) }')).toBe(0)
   })
 })
 

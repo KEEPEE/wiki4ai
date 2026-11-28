@@ -6,6 +6,7 @@ import com.wiki4ai.dto.WorkItemDTO;
 import com.wiki4ai.dto.WorkItemRequestDTO;
 import com.wiki4ai.exception.BadRequestException;
 import com.wiki4ai.model.WorkItem;
+import com.wiki4ai.service.WorkItemReleaseService;
 import com.wiki4ai.service.WorkItemService;
 import jakarta.persistence.EntityNotFoundException;
 import org.junit.jupiter.api.DisplayName;
@@ -71,6 +72,16 @@ class WorkItemControllerTest {
 
     @MockBean
     private WorkItemService workItemService;
+
+    /**
+     * WIKI4AI-215 gave the controller a second collaborator: a release is written by the
+     * bean that sits above {@code WorkItemService} and {@code WorkItemCommentService}.
+     * A {@code @WebMvcTest} context must provide every constructor dependency, so without
+     * this mock the whole class errors out during context startup — 23 tests, none of
+     * them run, and the failure message names a bean rather than a behaviour.
+     */
+    @MockBean
+    private WorkItemReleaseService workItemReleaseService;
 
     private final LocalDateTime createdAt = LocalDateTime.of(2026, 10, 9, 10, 0);
     private final LocalDateTime leaseExpiresAt = LocalDateTime.of(2026, 10, 9, 10, 15);
@@ -148,7 +159,12 @@ class WorkItemControllerTest {
 
             mockMvc.perform(get("/api/v1/work-items").param("projectId", "1").param("status", "nope"))
                     .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("nope")));
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("nope")))
+                    // WIKI4AI-248, additive: the message is word for word what the service said;
+                    // the field is now stated beside it. No field was declared on the exception
+                    // here, so this is the handler reading it out of the message it owns.
+                    .andExpect(jsonPath("$.fieldErrors", org.hamcrest.Matchers.hasSize(1)))
+                    .andExpect(jsonPath("$.fieldErrors[0].field").value("status"));
         }
 
         @Test
@@ -233,7 +249,12 @@ class WorkItemControllerTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"title\":\"No project\"}"))
                     .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("projectId")));
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("projectId")))
+                    // WIKI4AI-248, additive: the client is told the key it has to add.
+                    .andExpect(jsonPath("$.fieldErrors", org.hamcrest.Matchers.hasSize(1)))
+                    .andExpect(jsonPath("$.fieldErrors[0].field").value("projectId"))
+                    .andExpect(jsonPath("$.fieldErrors[0].message")
+                            .value("Parameter 'projectId' is required"));
         }
 
         @Test
@@ -330,6 +351,24 @@ class WorkItemControllerTest {
                             .content("{\"status\":\"ready\"}"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("ready"));
+        }
+
+        @Test
+        @DisplayName("WIKI4AI-248: an unknown status value is 400 and names the field 'status'")
+        void unknownStatusValueNamesTheField() throws Exception {
+            willThrow(new BadRequestException(
+                    "Unknown status 'blbost'. Allowed values: backlog, blocked, cancelled, claimed, ready, review",
+                    "status"))
+                    .given(workItemService).updateWorkItem(eq(1L), any(WorkItemRequestDTO.class), anyString());
+
+            mockMvc.perform(put("/api/v1/work-items/1")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"status\":\"blbost\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.fieldErrors", org.hamcrest.Matchers.hasSize(1)))
+                    .andExpect(jsonPath("$.fieldErrors[0].field").value("status"))
+                    .andExpect(jsonPath("$.message").value(
+                            org.hamcrest.Matchers.containsString("Allowed values")));
         }
 
         @Test
@@ -453,6 +492,99 @@ class WorkItemControllerTest {
 
             mockMvc.perform(post("/api/v1/work-items/999/claim"))
                     .andExpect(status().isNotFound());
+        }
+    }
+
+    // ── POST /api/v1/work-items/{id}/release (WIKI4AI-215) ────────────────────
+
+    @Nested
+    @DisplayName("POST /api/v1/work-items/{id}/release")
+    class ReleaseItem {
+
+        /** The triple after a release: the item is back in the pool, nothing is held. */
+        private WorkItemClaimDTO released() {
+            return WorkItemClaimDTO.builder()
+                    .id(1L)
+                    .status(WorkItem.STATUS_READY)
+                    .version(2)
+                    .updatedAt(leaseExpiresAt)
+                    .build();
+        }
+
+        @Test
+        @DisplayName("hands the item back and returns the cleared triple")
+        void releaseReturnsTheClearedTriple() throws Exception {
+            given(workItemReleaseService.release(eq(1L), eq("waiting on review"), anyString()))
+                    .willReturn(released());
+
+            mockMvc.perform(post("/api/v1/work-items/1/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"waiting on review\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("ready"))
+                    .andExpect(jsonPath("$.assigneeActorId").doesNotExist())
+                    .andExpect(jsonPath("$.claimToken").doesNotExist())
+                    .andExpect(jsonPath("$.leaseExpiresAt").doesNotExist());
+        }
+
+        @Test
+        @DisplayName("a request with no body reaches the service with a null reason")
+        void releaseWithoutABodyIsNotASpringError() throws Exception {
+            // The endpoint declares @RequestBody(required = false) on purpose. Spring's
+            // own missing-body 400 says "Required request body is missing", which tells an
+            // agent nothing to fix; the service's 400 says the reason is what is missing.
+            // This test is the only thing that keeps that choice from being "tidied away".
+            given(workItemReleaseService.release(eq(1L), isNull(), anyString())).willReturn(released());
+
+            mockMvc.perform(post("/api/v1/work-items/1/release"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("ready"));
+
+            verify(workItemReleaseService).release(eq(1L), isNull(), anyString());
+        }
+
+        @Test
+        @DisplayName("AC: a blank reason is 400, and the item stays held")
+        void blankReasonIsBadRequest() throws Exception {
+            willThrow(new BadRequestException(
+                    "A release needs a reason: an item that returns to the pool without a word "
+                            + "leaves the next holder guessing whether it was abandoned or handed over."))
+                    .given(workItemReleaseService).release(eq(1L), any(), anyString());
+
+            mockMvc.perform(post("/api/v1/work-items/1/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"   \"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value("Bad Request"));
+        }
+
+        @Test
+        @DisplayName("AC: releasing an item held by somebody else is 403")
+        void foreignHolderIsForbidden() throws Exception {
+            willThrow(new AccessDeniedException(
+                    "Work item 1 is held by actor 9; only that actor may release it."))
+                    .given(workItemReleaseService).release(eq(1L), any(), anyString());
+
+            mockMvc.perform(post("/api/v1/work-items/1/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"not mine to give back\"}"))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.error").value("Forbidden"));
+        }
+
+        @Test
+        @DisplayName("AC: an item nobody holds is 409, not a silent success")
+        void unheldItemIsConflict() throws Exception {
+            willThrow(new IllegalArgumentException(
+                    "Work item 1 is not held by this actor; its lease may already have been "
+                            + "taken back by the lease reaper."))
+                    .given(workItemReleaseService).release(eq(1L), any(), anyString());
+
+            mockMvc.perform(post("/api/v1/work-items/1/release")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"too late\"}"))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.error").value("Conflict"));
         }
     }
 }

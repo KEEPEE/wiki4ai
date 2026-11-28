@@ -35,6 +35,17 @@ public class VaultEntryRequestDTO {
     @Size(max = 512, message = "Group path must not exceed 512 characters")
     private String groupPath;
 
+    /**
+     * WIKI4AI-264: flag the entry as holding something sensitive (host password, PAT,
+     * another actor's token). Metadata only — the encrypted fields are untouched.
+     *
+     * <p>Tri-state on purpose: {@code null} means "not stated". On create that reads as
+     * false; on update it means <b>leave the flag as it is</b>, because the current
+     * frontend does not send this field and an update from it must not silently clear a
+     * flag a human set. Send {@code true}/{@code false} to set it deliberately.
+     */
+    private Boolean sensitive;
+
     // ==================== WIKI4AI-197 (D2): the v2 half of a write ====================
 
     /**

@@ -9,7 +9,6 @@ import com.wiki4ai.exception.BadRequestException;
 import com.wiki4ai.model.Document;
 import com.wiki4ai.model.Permission;
 import com.wiki4ai.model.Project;
-import com.wiki4ai.model.Role;
 import com.wiki4ai.model.User;
 import com.wiki4ai.model.UserProjectOrder;
 import com.wiki4ai.repository.DocumentRepository;
@@ -55,6 +54,12 @@ public class ProjectService {
     private final UserRepository userRepository;
 
     /**
+     * WIKI4AI-141: the ADMIN half of private-project visibility — see
+     * {@link #canSeePrivate}.
+     */
+    private final EffectiveAdmin effectiveAdmin;
+
+    /**
      * One viewer's ordering of one project (WIKI4AI-200, PER-1).
      *
      * <p>{@code projects.pinned} and {@code projects.sort_order} remain what they always
@@ -85,7 +90,8 @@ public class ProjectService {
     }
 
     /**
-     * Whether the given user may see a private project: its owner or an ADMIN.
+     * Whether the given user may see a private project: its owner or an ADMIN —
+     * and since WIKI4AI-141 only when the credential may carry that role.
      */
     private boolean canSeePrivate(Project project, User user) {
         if (user == null) {
@@ -93,7 +99,7 @@ public class ProjectService {
         }
         boolean isOwner = project.getOwner() != null
                 && user.getId() != null && user.getId().equals(project.getOwner().getId());
-        return isOwner || user.getRole() == Role.ADMIN;
+        return isOwner || effectiveAdmin.mayActAsAdmin(user);
     }
 
     /**
@@ -437,6 +443,12 @@ public class ProjectService {
         }
         applyVisibilityChange(project, dto.getVisibility());
 
+        // D-99: null means the payload never mentioned the switch. Absent is not false —
+        // reading absent as false would silently switch off a policy somebody set.
+        if (dto.getRequireUpToDateBase() != null) {
+            project.setRequireUpToDateBase(dto.getRequireUpToDateBase());
+        }
+
         // Optional hierarchy move (WIKI4AI-30): only when the payload explicitly
         // contains a "parentId" key. Explicit null = back to root; absent = no move.
         if (dto.isParentIdPresent()) {
@@ -472,6 +484,12 @@ public class ProjectService {
             project.setDescription(dto.getDescription());
         }
         applyVisibilityChange(project, dto.getVisibility());
+
+        // D-99: null means the payload never mentioned the switch. Absent is not false —
+        // reading absent as false would silently switch off a policy somebody set.
+        if (dto.getRequireUpToDateBase() != null) {
+            project.setRequireUpToDateBase(dto.getRequireUpToDateBase());
+        }
 
         // Optional hierarchy move (WIKI4AI-30): only when the payload explicitly
         // contains a "parentId" key. Explicit null = back to root; absent = no move.
@@ -1318,6 +1336,7 @@ public class ProjectService {
                 .visibility(project.getVisibility() != null ? project.getVisibility() : Project.VISIBILITY_PUBLIC)
                 .pinned(viewerRow != null ? viewerRow.isPinned() : project.isPinned())
                 .sortOrder(viewerRow != null ? viewerRow.getSortOrder() : project.getSortOrder())
+                .requireUpToDateBase(project.isRequireUpToDateBase())
                 .createdAt(project.getCreatedAt())
                 .updatedAt(project.getUpdatedAt())
                 .build();

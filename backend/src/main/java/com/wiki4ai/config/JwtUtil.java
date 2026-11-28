@@ -274,7 +274,37 @@ public class JwtUtil {
      * @return the verified claims when the token is a usable access token, else empty
      */
     public Optional<Claims> parseAccessToken(String token) {
-        return parseTokenOfType(token, ACCESS_TYPE);
+        return parseTokenOfType(token, ACCESS_TYPE, true);
+    }
+
+    /**
+     * The one place where a missing {@code exp} may still parse as an access token —
+     * and only because the CALLER has a database to check it against (WIKI4AI-253).
+     * <p>
+     * WIKI4AI-197 made {@code exp} mandatory for exactly one reason: a credential that
+     * cannot expire cannot be retired. That reason is about revocability, not about
+     * the claim itself. A named API token minted by {@link #generateInfiniteToken} has
+     * no {@code exp}, but it IS a row in {@code api_tokens}, so it can be retired —
+     * through {@code revoked_at}, which is the property 197 was after. The auth filter
+     * therefore accepts such a token only after resolving it to a live, unrevoked row;
+     * this method is the first half of that decision and means nothing on its own.
+     * <p>
+     * Everything else is unchanged: signature, {@code type=ACCESS}, a non-blank and
+     * non-reserved {@code sub}, and an {@code exp} that — when present — must not be in
+     * the past. A token that does carry an expiry is answered exactly as
+     * {@link #parseAccessToken} answers it, so this method cannot relax anything for a
+     * token that has one.
+     * <p>
+     * A caller that uses this WITHOUT the registration check reopens the hole 197
+     * closed: an infinite JWT whose row was deleted, or one minted by a path that never
+     * stored a row, would authenticate forever.
+     *
+     * @param token the compact JWT from the {@code Authorization} header
+     * @return the verified claims when the token is a signed ACCESS token with no
+     *         expiry (or with one still in the future), else empty
+     */
+    public Optional<Claims> parseAccessTokenAllowingMissingExpiry(String token) {
+        return parseTokenOfType(token, ACCESS_TYPE, false);
     }
 
     /**
@@ -299,7 +329,7 @@ public class JwtUtil {
      * @return the verified claims when it is a well-formed refresh token, else empty
      */
     public Optional<Claims> parseRefreshToken(String token) {
-        return parseTokenOfType(token, REFRESH_TYPE);
+        return parseTokenOfType(token, REFRESH_TYPE, true);
     }
 
     /**
@@ -307,12 +337,17 @@ public class JwtUtil {
      * {@code type}, {@code exp} and {@code sub} rules documented on
      * {@link #parseAccessToken}.
      *
-     * @param token the compact JWT
-     * @param type  the exact {@code type} claim value required; a token with no
-     *              {@code type} claim never matches, whatever this is
+     * @param token          the compact JWT
+     * @param type           the exact {@code type} claim value required; a token with no
+     *                       {@code type} claim never matches, whatever this is
+     * @param requireExpiry  true enforces the 197 rule that an {@code exp} claim must
+     *                       exist; false allows a missing one for the caller that will
+     *                       go on to check the token against {@code api_tokens}
+     *                       ({@link #parseAccessTokenAllowingMissingExpiry}). An
+     *                       {@code exp} in the past is rejected either way.
      * @return the claims, or empty for any rejection
      */
-    private Optional<Claims> parseTokenOfType(String token, String type) {
+    private Optional<Claims> parseTokenOfType(String token, String type, boolean requireExpiry) {
         if (token == null || token.isBlank()) {
             return Optional.empty();
         }
@@ -337,7 +372,14 @@ public class JwtUtil {
         }
 
         Date expiry = claims.getExpiration();
-        if (expiry == null || expiry.before(new Date())) {
+        if (expiry == null) {
+            // WIKI4AI-253: the only caller that may let this through is the one that
+            // will demand a live api_tokens row next. A past expiry stays fatal here
+            // for every caller — jjwt already threw ExpiredJwtException for it.
+            if (requireExpiry) {
+                return Optional.empty();
+            }
+        } else if (expiry.before(new Date())) {
             return Optional.empty();
         }
 

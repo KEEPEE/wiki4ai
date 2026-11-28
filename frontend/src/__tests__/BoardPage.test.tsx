@@ -248,4 +248,21 @@ describe('BoardPage (WIKI4AI-161)', () => {
     // The lease is rendered as its deadline instead.
     expect(screen.getByTestId('board-card-lease-1')).toBeInTheDocument();
   });
+
+  it('sidebar: the stack is a sorted list, blocked items flagged not hidden (WIKI4AI-236)', async () => {
+    renderBoard();
+    const list = await screen.findByTestId('board-queue-list');
+    const ids = Array.from(list.querySelectorAll('[data-testid^="board-queue-item-"]'))
+      .map((el) => el.getAttribute('data-testid'));
+    // Same priority for all fixtures → order by id; done (8) and cancelled (5)
+    // are terminal and not part of the stack.
+    expect(ids).toEqual([
+      'board-queue-item-1', 'board-queue-item-2', 'board-queue-item-3',
+      'board-queue-item-4', 'board-queue-item-6', 'board-queue-item-7',
+    ]);
+    expect(screen.getByTestId('board-queue-item-4')).toHaveAttribute('data-blocked', 'true');
+    expect(screen.getByTestId('board-queue-reason-4')).toBeInTheDocument();
+    expect(screen.queryByTestId('board-queue-item-5')).toBeNull();
+    expect(screen.queryByTestId('board-queue-item-8')).toBeNull();
+  });
 });

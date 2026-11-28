@@ -69,6 +69,17 @@ public class SecurityConfig {
                 // Permit public read-only project endpoints (list and get by slug) without authentication
                 auth.requestMatchers(HttpMethod.GET, "/api/v1/projects").permitAll();
                 auth.requestMatchers(HttpMethod.GET, "/api/v1/projects/**").permitAll();
+                // WIKI4AI-264: the vault is default-deny for an API token. Registered
+                // BEFORE anyRequest() because request matchers are evaluated in order and
+                // the first match wins — the vault paths are decided by
+                // VaultScopeAuthorizationManager and never reach the read/write ladder.
+                // A human session passes that manager untouched; a w4a_ token needs an
+                // explicit vault grant (see VaultScopes). The matcher covers
+                // /api/v1/vault/v2/** too — the v2 controller is nested under v1, there
+                // is no separate /api/v2/vault mapping in this application.
+                if (securityEnabled) {
+                    auth.requestMatchers("/api/v1/vault/**").access(new VaultScopeAuthorizationManager());
+                }
                 // When security is enabled: require a valid credential for ALL other
                 // endpoints, and for a hashed API token also require the scope that
                 // matches the method (WIKI4AI-197, REV-2 P0 #5).
@@ -107,11 +118,20 @@ public class SecurityConfig {
                     .accessDeniedHandler((request, response, exception) -> {
                         Object reason = request.getAttribute(
                                 ApiTokenScopeAuthorizationManager.DENIAL_REASON_ATTRIBUTE);
+                        // WIKI4AI-264: a vault denial names its machine-readable code so an
+                        // MCP client or CLI can match on `code` instead of parsing prose.
+                        // A scope denial from the ladder manager has no code and keeps the
+                        // exact body it had before.
+                        Object code = request.getAttribute(
+                                VaultScopeAuthorizationManager.DENIAL_CODE_ATTRIBUTE);
                         String message = reason != null ? reason.toString() : "Access denied";
                         response.setStatus(org.springframework.http.HttpStatus.FORBIDDEN.value());
                         response.setContentType("application/json");
+                        String codeField = code != null
+                                ? "\"code\":\"" + code.toString().replace("\\", "\\\\").replace("\"", "\\\"") + "\","
+                                : "";
                         response.getWriter().write(
-                                "{\"error\":\"Forbidden\",\"message\":\""
+                                "{\"error\":\"Forbidden\"," + codeField + "\"message\":\""
                                         + message.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}");
                     }));
 

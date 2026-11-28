@@ -127,6 +127,26 @@ public class VaultEntry {
     @Column(name = "notes_v2")
     private byte[] notesV2;
 
+    /**
+     * WIKI4AI-264: a human's flag that this entry holds something sensitive — a host
+     * password, a PAT, another actor's token. It is metadata, not a secret: the encrypted
+     * bytes are untouched and the server still knows nothing about the content.
+     *
+     * <p>What it is for today: the read audit ({@code vault_read_audit}, V50) copies the
+     * flag onto every audited agent read, so "who ever read a sensitive entry" is a
+     * query, not a guess. What it is staged for: the card's optional inbox event to the
+     * owner when an agent reads a sensitive entry — deferred because every inbox stream
+     * (WIKI4AI-245) is keyed to work items, comments and mentions, and a vault read is
+     * none of those; see the MR note.
+     *
+     * <p>{@code NOT NULL DEFAULT FALSE} in V51 and {@code @Builder.Default false} here:
+     * existing rows and the current frontend never send the flag, and "not flagged" must
+     * be one state, not NULL — otherwise every entry is half-sensitive to every reader.
+     */
+    @Column(name = "sensitive", nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE")
+    @Builder.Default
+    private boolean sensitive = false;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -163,6 +183,15 @@ public class VaultEntry {
 
     public void setGroupPath(String groupPath) {
         this.groupPath = groupPath;
+    }
+
+    /**
+     * WIKI4AI-264: set the sensitive flag. Null from a request body means "unchanged"
+     * and is handled in {@code VaultService.updateEntry} — this setter only ever
+     * receives a decided value.
+     */
+    public void setSensitive(boolean sensitive) {
+        this.sensitive = sensitive;
     }
 
     public void setIv(byte[] iv) {

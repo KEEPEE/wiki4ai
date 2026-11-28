@@ -17,11 +17,20 @@
 import { useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  addOverride,
+  getActions,
+  getSchedule,
+  listActionResults,
   listResources,
   listReservations,
   releaseReservation,
+  setActions,
+  setAvailability,
   type ReservationDTO,
+  type ResourceActionResultDTO,
+  type ResourceActionsDTO,
   type ResourceDTO,
+  type ResourceScheduleDTO,
 } from '../services/boardApi';
 import { BOARD_REFETCH_INTERVAL_MS, type QueryOptions } from './useBoard';
 
@@ -110,4 +119,111 @@ export function useReleaseReservationMutation(): {
     error: mutation.error,
     resetError: mutation.reset,
   };
+}
+
+// ── WIKI4AI-260: the schedule half of `/resources` ────────────────────────────
+//
+// A SECOND query, deliberately not folded into `capacity-ledger`: a schedule fetch
+// that fails must not blank the capacity ledger, and vice versa — they answer
+// different questions ("how full is it" vs "when does it switch"). Each resource's
+// three reads (schedule/next, actions, action-results) are caught individually, so
+// one broken resource degrades its own panel to `null` instead of failing the page.
+// `null` here means "this read failed", which the panel renders as its own error
+// line — never as "no schedule", which would be a claim the API did not make.
+
+export interface ResourceSchedules {
+  /** resource key -> computed state + next flips, or null when that read failed. */
+  schedules: Record<string, ResourceScheduleDTO | null>;
+  /** resource key -> declared edge actions, or null when that read failed. */
+  actions: Record<string, ResourceActionsDTO | null>;
+  /** resource key -> newest action reports, or null when that read failed. */
+  results: Record<string, ResourceActionResultDTO[] | null>;
+  fetchedAt: number;
+}
+
+export function useResourceSchedules(
+  resourceKeys: string[],
+  options?: QueryOptions,
+): {
+  data: ResourceSchedules | null;
+  isLoading: boolean;
+  isError: boolean;
+  refetch: () => void;
+} {
+  const query = useQuery({
+    // The keys are part of the identity so a new resource gets its own fetch without
+    // leaking stale entries from a removed one.
+    queryKey: ['resource-schedules', ...resourceKeys],
+    queryFn: async (): Promise<ResourceSchedules> => {
+      const entries = await Promise.all(
+        resourceKeys.map(async (key) => {
+          const [schedule, actions, results] = await Promise.all([
+            getSchedule(key).catch(() => null),
+            getActions(key).catch(() => null),
+            listActionResults(key).catch(() => null),
+          ]);
+          return [key, { schedule, actions, results }] as const;
+        }),
+      );
+      return {
+        schedules: Object.fromEntries(entries.map(([k, v]) => [k, v.schedule])),
+        actions: Object.fromEntries(entries.map(([k, v]) => [k, v.actions])),
+        results: Object.fromEntries(entries.map(([k, v]) => [k, v.results])),
+        fetchedAt: Date.now(),
+      };
+    },
+    refetchInterval: interval(options),
+    enabled: options?.enabled ?? true,
+  });
+
+  return {
+    data: query.data ?? null,
+    isLoading: query.isLoading,
+    isError: query.isError,
+    refetch: () => {
+      void query.refetch();
+    },
+  };
+}
+
+/** Every schedule mutation replaces server state the snapshot re-reads — one shared
+ *  invalidation, so after any accepted write the page shows the API's answer again. */
+function useScheduleMutation<TVars>(
+  mutationFn: (vars: TVars) => Promise<unknown>,
+) {
+  const queryClient = useQueryClient();
+  const mutation = useMutation({
+    mutationFn,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['resource-schedules'] });
+    },
+  });
+  return mutation;
+}
+
+/** PUT availability — whole replacement; a 400 naming the field surfaces as `error`. */
+export function useSetAvailabilityMutation() {
+  return useScheduleMutation<{ key: string; days: string; from: string; to: string; tz?: string }>(
+    ({ key, days, from, to, tz }) => setAvailability(key, { days, from, to, tz }),
+  );
+}
+
+/** POST override — one absolute window that expires on its own; `mode` is required. */
+export function useAddOverrideMutation() {
+  return useScheduleMutation<{
+    key: string;
+    mode: string;
+    to: string;
+    from?: string;
+    note?: string;
+  }>(({ key, mode, to, from, note }) => addOverride(key, { mode, to, from, note }));
+}
+
+/** PUT actions — replaces BOTH edges; the caller always sends both keys. */
+export function useSetActionsMutation() {
+  return useScheduleMutation<{
+    key: string;
+    onStart: { kind: string; payload: Record<string, unknown> } | null;
+    onStop: { kind: string; payload: Record<string, unknown> } | null;
+  }>(({ key, onStart, onStop }) => setActions(key, { onStart, onStop }));
 }

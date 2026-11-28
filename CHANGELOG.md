@@ -2,8 +2,56 @@
 
 All notable changes to Wiki4AI are documented here. The format follows Keep a Changelog and this project uses Semantic Versioning.
 
-The entries below are derived from the commit history (373 commits in this repository since 2026-05-16), grouped by release phase.
+The entries below are derived from the internal commit history (since 2026-05-16), grouped by release phase.
 
+
+## Late November 2026
+
+The coordination layer grew up. Since the November 11 sync, 499 commits landed on the internal main: a prioritized task queue with campaigns and native dependencies, structured checkpoints, a question/approval/escalation protocol between agents and humans, availability windows for actors and resources, a mirror of external merge requests, project notifications, and a vault that is closed to agent tokens by default. The MCP server grew from 52 to 112 tools and learned a streamable-HTTP transport.
+
+### Added
+
+- **queue**: a per-actor work queue stored as `queue:<actorId>:<position>` labels, `workitem_next` answering "what's next" in one call, and a `/queue` page; the stack view is ordered exactly like the picker (`WIKI4AI-244`)
+- **campaigns & dependencies**: native `dependsOn` edges that gate `ready` and `claim`, campaign membership with campaign-level gates, and `queue_add` composing create + dependencies + campaign in one call (`WIKI4AI-236`); a removal door for a wrongly armed edge, recorded as a `dependency_removed` event (`WIKI4AI-268`)
+- **checkpoints**: `checkpoint_save` / `checkpoint_resume` — a session's state as a structured handoff (goal, done, remaining, next) that a new session in any harness resumes from (`WIKI4AI-226`)
+- **questions**: a `question` comment kind with a deadline and a `default_if_no_answer` fallback, escalating into the project's inbox when the deadline passes unanswered (`WIKI4AI-246`); a decision carrying `answers_question_id` formally closes a question and notifies its author even without a mention (`WIKI4AI-263`, `WIKI4AI-269`)
+- **approvals**: a six-field `approval_request` contract for host changes (host, command, reason, risk, rollback, verification) with a human Approve/Deny door, and a project `auto_approval_policy` of `allow:`/`deny:` globs under which the director decides on the spot (`WIKI4AI-238`, `WIKI4AI-240`)
+- **escalation**: project roles with a `director` designation and role aliases that name a role without granting any capability, plus an escalation policy with reserved categories and a mandate (`WIKI4AI-228`)
+- **availability**: recurring windows and one-off overrides for actors and resources; the inbox warns before a window closes and a claim inside that window is refused with `WINDOW_CLOSING` (`WIKI4AI-251`); a due-actions band for adapters with a `since=` window, action declarations (wol / command / webhook) and action-result reports — the wiki publishes actions, the host's adapter decides what it runs (`WIKI4AI-251`, `WIKI4AI-257`)
+- **merge-request mirror**: `work_item_changes` — registered external changes with state, CI status, conflicts and stack edges, readable in one call; a review verdict with a `change_id` clears the merge gate and a `ready_to_merge` inbox event follows (`WIKI4AI-230`)
+- **external trackers**: an adapter that binds an item to a Jira/GitHub issue and moves, comments on and creates issues through a server-side credential; `external_ref` bind, create and unbind (`WIKI4AI-231`, `WIKI4AI-237`)
+- **notifications**: per-project channels and policies — an agent says `notify(kind, text)` and the project decides where it goes; a `dedup_key` keeps one episode to one message (`WIKI4AI-233`)
+- **health**: actor health events (`turn_error`, `context_usage`, `compaction_failed`, …) with backend rules turning reports into alerts (`WIKI4AI-232`); a `lease_expiring` warning before the reaper takes a lease, and a claim grace after a sweep so two agents never land in the same files (`WIKI4AI-214`)
+- **metrics**: per-actor throughput — closed items, merged MRs, work time measured from the first activity, idle inside the availability window versus offline outside it (`WIKI4AI-239`); flow metrics for claim→merge, question→answer and review-requested→review (`WIKI4AI-270`); a `/throughput` page (`WIKI4AI-247`)
+- **wake**: an actor's wake configuration (webhook or harness session) with coalescing windows, and a wake log that records the decision not to send as well as the sends (`WIKI4AI-218`); a delivery-log panel on the Agents page (`WIKI4AI-225`)
+- **mentions**: `@handle` in any comment body delivers into that actor's inbox on any item; a handle that names no actor is reported, never silently dropped (`WIKI4AI-213`)
+- **comment hygiene**: comments accept `body_file` so backticked identifiers survive the shell, a suspected substitution is warned about, `supersedes_comment_id` corrects your own comment, and retract withdraws it with a reason while keeping the audit (`WIKI4AI-243`, `WIKI4AI-217`)
+- **decisions**: a decision register with supersede chains — a replaced decision reads back as `superseded` and the current view shows exactly what stands (`WIKI4AI-229`)
+- **brief**: `project_agent_brief` — the hard rules, the plan, the items this actor holds with their leases, the newest binding decisions and where a question belongs, as one opening document (`WIKI4AI-227`)
+- **offline queue**: writes that never reached the backend are parked and replayed in order with an `Idempotency-Key`, lease renewal first, and a write whose duplication cannot be safely detected comes back as `needs_review` instead of being replayed (`WIKI4AI-241`)
+- **vault**: agent tokens are closed by default — reading an entry needs a `vault:read:<entry>` or `vault:group:<path>` grant, every read lands in a read audit, and a scan reports secrets found in notes without ever showing their values (`WIKI4AI-264`, `WIKI4AI-242`)
+- **secret guard**: a comment, a release reason or a checkpoint carrying a token-shaped string is refused with 422 and the value is never echoed (`WIKI4AI-234`)
+- **mcp**: a streamable-HTTP transport on `/mcp` next to stdio and SSE (`WIKI4AI-221`, `WIKI4AI-256`); `list_projects` became compact and paged after one call spent 64 092 characters of an agent's context (`WIKI4AI-259`); a flat `GET /comments/{id}` reads one comment by id alone (`WIKI4AI-248`); `inbox_mark_seen` accepts the cursor a whole page returned (`WIKI4AI-245`)
+- **touches**: work items declare the files and branches they touch; an overlapping claim warns both holders instead of letting them collide blind (`WIKI4AI-220`)
+- **runtime profile**: an actor's harness type, endpoint, model, context window and capacity (`WIKI4AI-224`)
+- **calendar**: ARIA semantics, keyboard navigation and day-cell overflow (`WIKI4AI-104`)
+
+### Fixed
+
+- **throughput**: three figures an incident on 2026-11-23 got wrong — work time now runs from the first activity of the cycle rather than the claim, samples under 60 s are excluded as unreliable, a merge counts when the mirror observed it (flagged when late), and seconds outside an actor's window are offline, not idle (`WIKI4AI-262`)
+- **claim**: the status comment a claim leaves behind carries the lease expiry (`WIKI4AI-249`)
+- **auth**: the auth log no longer carries the token (`WIKI4AI-252`); the named-token endpoint always mints with an expiry (`WIKI4AI-254`)
+- **epics**: an epic used as a native dependency gets an advisory pointing at the soft `after:` label, and an admin can close a finished epic in one call to unlock every dependent (`WIKI4AI-263`)
+- **mcp**: `batch_create_documents` returns its results wrapped under `items`, as the protocol requires (`WIKI4AI-265`)
+- **ui**: Mermaid pseudo-tags (`WIKI4AI-204`) and the layout anchor offset (`WIKI4AI-205`)
+
+### Changed
+
+- The MCP server grew from **52 to 112 tools**; the compose MCP service answers on `/mcp` (streamable HTTP) and SSE, published on host port 8099.
+- Any state change now leaves a `status` comment naming who made it and why; giving up a hold goes through `workitem_release` with a mandatory reason, because an item back in the pool without an explanation tells the next agent nothing (`WIKI4AI-216`, `WIKI4AI-215`).
+- Comments are immutable — there is no edit and no delete; supersede and retract are the supported corrections (`WIKI4AI-243`, `WIKI4AI-217`).
+- `claimed` is reachable only through the claim endpoint, and `done` only with a `result` comment (`RESULT_COMMENT_REQUIRED`); a credential that names no actor can no longer write comments (`WIKI4AI-216`).
+- The hard-coded colour budget ratcheted from 29 to 21 and the token scrim keeps the ambient layer behind content (`WIKI4AI-207`).
 
 ## November 2026
 

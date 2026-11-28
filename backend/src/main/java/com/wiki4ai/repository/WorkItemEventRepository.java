@@ -122,6 +122,19 @@ public interface WorkItemEventRepository extends JpaRepository<WorkItemEvent, Lo
             Collection<Long> workItemIds, LocalDateTime from, LocalDateTime to);
 
     /**
+     * Full timelines of a set of work items, grouped by item and oldest first — the
+     * input of the throughput window of WIKI4AI-247.
+     * <p>
+     * Deliberately unwindowed: a hold that opened before the window and is still open
+     * at its start counts from the window start, and only the events before the window
+     * can prove that the hold was open there. Derived like every other read here —
+     * the guard tests of WIKI4AI-154 forbid {@code @Query} on this table — and the
+     * name touches no substring of the payload column.
+     */
+    List<WorkItemEvent> findByWorkItemIdInOrderByWorkItemIdAscCreatedAtAscIdAsc(
+            Collection<Long> workItemIds);
+
+    /**
      * Keyset page of the events attributed to one actor, oldest first (WIKI4AI-152,
      * WIKI4AI-153).
      * <p>
@@ -154,8 +167,45 @@ public interface WorkItemEventRepository extends JpaRepository<WorkItemEvent, Lo
     /** The newest event of one actor, or empty when the actor has none. */
     Optional<WorkItemEvent> findFirstByActorIdOrderByIdDesc(Long actorId);
 
+    /**
+     * The newest event of one actor written <b>before</b> an instant (WIKI4AI-245: the
+     * {@code before} form of {@code mark-seen}, which acknowledges a whole window in one
+     * call instead of making the caller walk it id by id).
+     * <p>
+     * Derived, like every read of this table — the guard tests of WIKI4AI-154 forbid
+     * {@code @Query} here. {@code id} is the ordering key rather than {@code created_at}
+     * because the marker of WIKI4AI-153 <i>is</i> an id: what the caller wants is the
+     * position to advance to, and {@code created_at} only selects the window. The
+     * timestamp is compared as the naive UTC value every timestamp column of this schema
+     * holds (SPEC rule 11b).
+     */
+    Optional<WorkItemEvent> findFirstByActorIdAndCreatedAtLessThanOrderByIdDesc(
+            Long actorId, LocalDateTime before);
+
     /** The newest event of a set of work items, or empty when they have none. */
     Optional<WorkItemEvent> findFirstByWorkItemIdInOrderByIdDesc(Collection<Long> workItemIds);
+
+    /**
+     * The newest event of a set of work items carrying one event name (WIKI4AI-239:
+     * when was an item of this project last claimed). Derived like every other read
+     * here — the guard tests of WIKI4AI-154 forbid {@code @Query} on this table — and
+     * the name touches no substring of the payload column, because the payload is
+     * never filtered on.
+     */
+    Optional<WorkItemEvent> findFirstByWorkItemIdInAndEventOrderByIdDesc(
+            Collection<Long> workItemIds, String event);
+
+    /** The newest event of a set of work items whose name is one of {@code events}. */
+    Optional<WorkItemEvent> findFirstByWorkItemIdInAndEventInOrderByIdDesc(
+            Collection<Long> workItemIds, Collection<String> events);
+
+    /**
+     * The newest event of a set of work items that moved an item out of one of
+     * {@code fromStatuses} under the given event name — for WIKI4AI-239, the moment a
+     * hold ended by {@code status_changed} rather than by release or reap.
+     */
+    Optional<WorkItemEvent> findFirstByWorkItemIdInAndEventAndFromStatusInOrderByIdDesc(
+            Collection<Long> workItemIds, String event, Collection<String> fromStatuses);
 
     // ── The operations this table does not allow ──────────────────────────────
 

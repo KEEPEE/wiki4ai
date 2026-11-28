@@ -34,11 +34,41 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long> 
     /** Every holding of one resource, newest first (the history view). */
     List<Reservation> findByResourceIdOrderByCreatedAtDesc(Long resourceId);
 
+    /**
+     * Every holding of one actor, newest first (WIKI4AI-262).
+     * <p>
+     * This is the actor ↔ resource binding the throughput read falls back to when an
+     * actor has no availability window of its own: the agent runs on a machine, and
+     * the ledger of what the actor reserved is the only place the trail says which
+     * machine. The read filters by window in the service — a holding that ended
+     * before the window opened says nothing about it — so the query stays a plain
+     * fetch of the actor's history, the same shape as the resource view above.
+     */
+    List<Reservation> findByActorIdOrderByCreatedAtDesc(Long actorId);
+
     /** The holdings of one resource that are still held, ordered by the expiry. */
     List<Reservation> findByResourceIdAndReleasedAtIsNullOrderByExpiresAtAsc(Long resourceId);
 
     /** How many holdings of one resource are still held. Guards the DELETE of the resource. */
     long countByResourceIdAndReleasedAtIsNull(Long resourceId);
+
+    /**
+     * The holdings that name one work item and have not been released (WIKI4AI-251 MR2).
+     * <p>
+     * This is the work-item ↔ resource binding the claim gate reads. {@code work_items}
+     * has no resource column and adding one is not this story's decision — the binding
+     * already exists where it belongs, in the ledger: a reservation has carried
+     * {@code work_item_id} since V25, and it is the statement "this item is holding this
+     * resource". Reading the ledger is therefore the honest way to ask "which resource is
+     * this work bound to": one fact in one place, and it cannot drift from a second copy
+     * of itself.
+     * <p>
+     * Unreleased is the whole test. A holding whose {@code expiresAt} has passed is on its
+     * way to the reaper and still names a binding — and refusing a claim that would extend
+     * work onto a machine that is about to be taken away is the point of the question, not
+     * an edge case of the answer.
+     */
+    List<Reservation> findByWorkItemIdAndReleasedAtIsNull(Long workItemId);
 
     /**
      * The candidates of one reaper sweep, before anything is written.

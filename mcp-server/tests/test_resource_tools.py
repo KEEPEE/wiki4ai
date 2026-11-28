@@ -102,8 +102,9 @@ def test_resource_list_calls_resources_endpoint(api):
     result = resource_list()
 
     api.assert_called_once_with("GET", "/v1/resources")
-    assert result[0]["key"] == "runner-gpu"
-    assert result[0]["availableSlots"] == 1
+    # WIKI4AI-265: the list travels under an {"items": [...]} envelope.
+    assert result["items"][0]["key"] == "runner-gpu"
+    assert result["items"][0]["availableSlots"] == 1
 
 
 def test_resource_get_calls_key_endpoint(api):
@@ -149,8 +150,8 @@ def test_reservation_list_calls_reservations_endpoint(api):
 
     api.assert_called_once_with("GET", "/v1/resources/runner-gpu/reservations")
     # releasedAt null means the slot is held — the tool must not drop the field.
-    assert result[0]["releasedAt"] is None
-    assert result[0]["expiresAt"] == "2026-10-10T11:00:00"
+    assert result["items"][0]["releasedAt"] is None
+    assert result["items"][0]["expiresAt"] == "2026-10-10T11:00:00"
 
 
 def test_reservation_list_propagates_404_unknown_resource(api):

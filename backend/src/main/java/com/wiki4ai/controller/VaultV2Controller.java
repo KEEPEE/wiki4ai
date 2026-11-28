@@ -53,8 +53,9 @@ public class VaultV2Controller {
                 .orElseThrow(() -> new AccessDeniedException("User not found"));
     }
 
-    @Operation(summary = "Parametre vaultu v2", description = "Vráti salt, KDF parametre, zabalený DEK a otisk kľúča. Pred inicializáciou vráti initialized=false a zvyšok null.")
+    @Operation(summary = "Parametre vaultu v2", description = "Vráti salt, KDF parametre, zabalený DEK a otisk kľúča. Pred inicializáciou vráti initialized=false a zvyšok null. Pre agentský token (w4a_) dostupné len s vault grantom (MCP vault flow ho volá pred čítaním entry) — bez neho 403 VAULT_SCOPE_REQUIRED (WIKI4AI-264).")
     @ApiResponse(responseCode = "200", description = "Parametre vrátené")
+    @ApiResponse(responseCode = "403", description = "VAULT_SCOPE_REQUIRED — token bez vault grantu")
     @GetMapping("/params")
     public ResponseEntity<VaultV2ParamsResponseDTO> getParams() {
         return ResponseEntity.ok(vaultV2Service.getParams(getCurrentUserId()));

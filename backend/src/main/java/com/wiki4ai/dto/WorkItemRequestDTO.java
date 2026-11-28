@@ -48,6 +48,19 @@ public class WorkItemRequestDTO {
     @Size(max = 16, message = "Status must be at most 16 characters")
     private String status;
 
+    /**
+     * WIKI4AI-216: why this request is being made. It is not a column of the work item
+     * and it is not stored on it — its only home is the automatic {@code status} comment
+     * that a state change now leaves behind, which is what makes a state change
+     * attributable when nobody thought to write a comment about it.
+     * <p>
+     * Absent or blank is written as "bez dôvodu". The API neither refuses a change for
+     * having no reason (the transition rules already refused what they meant to refuse)
+     * nor invents a sentence nobody said.
+     */
+    @Size(max = 500, message = "Reason must be at most 500 characters")
+    private String reason;
+
     @Size(max = 16, message = "Priority must be at most 16 characters")
     private String priority;
 
@@ -57,8 +70,34 @@ public class WorkItemRequestDTO {
      */
     private List<String> labels;
 
+    /**
+     * WIKI4AI-220: declared touches — file globs ({@code backend/src/**},
+     * {@code *.rs}) and {@code branch:<name>} entries. Same PATCH semantics as
+     * labels: null keeps, empty list clears. The service validates each entry
+     * (length, count) and the overlap check runs on claim and on an update that
+     * changes them.
+     */
+    private List<String> touches;
+
     private Long parentId;
 
     @Size(max = 128, message = "External reference must be at most 128 characters")
     private String externalRef;
+
+    /**
+     * WIKI4AI-237 follow-up: the additive unbind signal, PUT only. The existing
+     * semantics of {@code externalRef} stay exactly as they were — null (absent)
+     * means "keep the current binding", a blank string stays a 400 — so a client
+     * that never sends this field cannot observe any difference (D-85).
+     * <p>
+     * {@code true} releases the binding: the item's {@code externalRef} becomes
+     * null, the item leaves the drift surface and the sync loop stops writing to
+     * the tracker for it. Releasing never writes to the tracker — unbinding is a
+     * wiki4ai-side decision about a local column, not an instruction to the
+     * tracker. Combining {@code clearExternalRef=true} with a non-null
+     * {@code externalRef} in one request is a 400: one request cannot name two
+     * different futures for one column. On POST there is nothing to unbind, so
+     * {@code true} there is refused the same way.
+     */
+    private Boolean clearExternalRef;
 }

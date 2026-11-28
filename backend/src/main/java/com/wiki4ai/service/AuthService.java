@@ -62,6 +62,20 @@ public class AuthService {
      */
     public static final java.util.Set<String> SUPPORTED_UI_LANGUAGES = java.util.Set.of("en", "sk");
 
+    /**
+     * WIKI4AI-254: bounds and default of the named API token lifetime, in minutes.
+     * A named token that carries no {@code expiresAt} used to be minted with no
+     * {@code exp} claim at all — a credential that can never expire. The lower
+     * bound keeps a request from minting a zero-length credential; the upper bound
+     * (365 days) keeps "long-lived" from silently meaning "indefinite" again.
+     * The default (30 days) matches the lifetime a session access token already
+     * has, so the common "just give me a token" call now produces an ordinary,
+     * expiring credential.
+     */
+    public static final int MIN_NAMED_TOKEN_TTL_MINUTES = 1;
+    public static final int MAX_NAMED_TOKEN_TTL_MINUTES = 525_600; // 365 days
+    public static final int DEFAULT_NAMED_TOKEN_TTL_MINUTES = 43_200; // 30 days
+
     private static final int REFRESH_TOKEN_LOCK_STRIPES = 64;
     private final Object[] refreshTokenLocks = new Object[REFRESH_TOKEN_LOCK_STRIPES];
 
@@ -551,31 +565,52 @@ public class AuthService {
 
     /**
      * Generate a named API token (JWT access token) for the authenticated user.
-     * The token is stored in the database with a custom name and optional expiration date.
-     * If expiresAt is null, the JWT token never expires (infinite lifetime).
+     * The token is stored in the database with a custom name and an expiration.
+     *
+     * <p><b>WIKI4AI-254 — there is no infinite lifetime any more.</b> This method
+     * used to call {@link com.wiki4ai.config.JwtUtil#generateInfiniteToken} when
+     * {@code expiresAt} was null, minting a JWT with no {@code exp} claim: a
+     * credential that can never expire. WIKI4AI-197 refused such tokens at the auth
+     * filter ("a credential that cannot expire cannot be retired"); WIKI4AI-253
+     * re-admitted them only while a live, unrevoked {@code api_tokens} row backs
+     * them, which makes them revocable but still permanent. Minting them here kept
+     * creating new ones. Every token minted from now on carries an {@code exp}:
+     * an explicit {@code expiresAt} wins, else {@code ttlMinutes} is applied to
+     * now, else {@link #DEFAULT_NAMED_TOKEN_TTL_MINUTES} is used. Rows that already
+     * exist are untouched — the two legacy no-{@code exp} tokens keep working
+     * through the WIKI4AI-253 gate.
      *
      * @param username    the username of the authenticated user (from SecurityContext)
      * @param tokenName   a custom name for this token (for user identification)
-     * @param expiresAt   optional expiration date; null means infinite lifetime
+     * @param expiresAt   optional explicit expiration; when null, {@code ttlMinutes}
+     *                    or the default lifetime decides
+     * @param ttlMinutes  optional lifetime in minutes applied to now; only consulted
+     *                    when {@code expiresAt} is null. The controller validates the
+     *                    {@link #MIN_NAMED_TOKEN_TTL_MINUTES}..{@link #MAX_NAMED_TOKEN_TTL_MINUTES}
+     *                    range and answers 400 before this method is reached.
      * @return TokenResponseDTO with the generated access token and metadata
      */
-    public TokenResponseDTO generateNamedApiToken(String username, String tokenName, LocalDateTime expiresAt) {
+    public TokenResponseDTO generateNamedApiToken(String username, String tokenName,
+                                                  LocalDateTime expiresAt, Integer ttlMinutes) {
         User user = userRepository.findByUsername(username).orElse(null);
 
         if (user == null) {
             throw new IllegalArgumentException("User not found");
         }
 
-        // Generate a unique JWT access token with the correct expiration date.
-        // When expiresAt is null, use infinite-expiry token (no 'exp' claim).
-        String accessToken;
+        // WIKI4AI-254: the expiry is always resolved, never left infinite. The
+        // LocalDateTime is interpreted as UTC, the same reading the explicit
+        // expiresAt branch has always used.
+        final LocalDateTime tokenExpiry;
         if (expiresAt != null) {
-            Date jwtExpiryDate = Date.from(expiresAt.atZone(java.time.ZoneOffset.UTC).toInstant());
-            accessToken = jwtUtil.generateToken(user.getUsername(), "ACCESS", new java.util.HashMap<>(), jwtExpiryDate);
+            tokenExpiry = expiresAt;
         } else {
-            // No expiration specified — generate a token that never expires
-            accessToken = jwtUtil.generateInfiniteToken(user.getUsername());
+            int ttl = (ttlMinutes != null) ? ttlMinutes : DEFAULT_NAMED_TOKEN_TTL_MINUTES;
+            tokenExpiry = LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(ttl);
         }
+
+        Date jwtExpiryDate = Date.from(tokenExpiry.atZone(java.time.ZoneOffset.UTC).toInstant());
+        String accessToken = jwtUtil.generateToken(user.getUsername(), "ACCESS", new java.util.HashMap<>(), jwtExpiryDate);
 
         // Use TransactionTemplate to ensure proper transaction participation
         return transactionTemplate.execute(status -> {
@@ -583,7 +618,7 @@ public class AuthService {
                     .user(user)
                     .name(tokenName)
                     .tokenValue(accessToken)
-                    .expiresAt(expiresAt)  // null means infinite lifetime
+                    .expiresAt(tokenExpiry)
                     .build();
 
             apiTokenRepository.save(apiToken);
@@ -591,11 +626,20 @@ public class AuthService {
             return TokenResponseDTO.builder()
                     .accessToken(accessToken)
                     .name(tokenName)
-                    .expiresAt(expiresAt)
+                    .expiresAt(tokenExpiry)
                     .createdAt(apiToken.getCreatedAt())
                     .tokenId(apiToken.getId())
                     .build();
         });
+    }
+
+    /**
+     * Back-compatible entry point: no {@code ttlMinutes}. Behaviour changed with
+     * WIKI4AI-254 — a null {@code expiresAt} now means the default lifetime, not
+     * an infinite token.
+     */
+    public TokenResponseDTO generateNamedApiToken(String username, String tokenName, LocalDateTime expiresAt) {
+        return generateNamedApiToken(username, tokenName, expiresAt, null);
     }
 
     /**

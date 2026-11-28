@@ -45,6 +45,7 @@ import {
   leaseRemainingMs,
   parseApiTime,
 } from './boardModel';
+import { queueEntries } from './coordinationModel';
 import './BoardPage.css';
 
 // ── Inline SVG icons (no emoji — the container has no emoji font) ───────────
@@ -232,6 +233,10 @@ export default function BoardPage() {
     () => new Map(board.items.map((item) => [item.id, item.title])),
     [board.items],
   );
+  // WIKI4AI-236 vrstva 2: the stack as a sorted list — priority, then id — with
+  // blocked items flagged, never hidden. Pure derivation from the items already
+  // fetched: no extra endpoint, no timer, no invented field.
+  const queue = useMemo(() => queueEntries(board.items), [board.items]);
 
   const referenceMs = board.fetchedAt;
   const activeAgents = actors.filter((actor) => actor.status === 'active');
@@ -361,6 +366,40 @@ export default function BoardPage() {
           <section className="board-side-block" data-testid="board-waiting">
             <h2 className="board-side-title">{t('board.waitingTitle')}</h2>
             <WaitingCard comments={waiting.comments} itemTitles={itemTitles} />
+          </section>
+
+          <section className="board-side-block" data-testid="board-queue">
+            <h2 className="board-side-title">
+              {t('board.queueTitle')}
+              <span className="board-side-count" data-testid="board-queue-count">
+                {queue.length}
+              </span>
+            </h2>
+            {queue.length === 0 ? (
+              <p className="board-side-empty" data-testid="board-queue-empty">
+                {t('board.queueEmpty')}
+              </p>
+            ) : (
+              <ol className="board-queue-list" data-testid="board-queue-list">
+                {queue.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className={`board-queue-item${entry.blocked ? ' board-queue-item-blocked' : ''}`}
+                    data-testid={`board-queue-item-${entry.id}`}
+                    data-blocked={entry.blocked ? 'true' : undefined}
+                  >
+                    <Link to={`/board/${entry.id}`} className="board-queue-link">
+                      {entry.title}
+                    </Link>
+                    {entry.blocked && entry.reason !== null && (
+                      <span className="board-queue-reason" data-testid={`board-queue-reason-${entry.id}`}>
+                        {t(`board.queueReason.${entry.reason}`)}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            )}
           </section>
 
           <section className="board-side-block" data-testid="board-capacity">

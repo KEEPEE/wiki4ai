@@ -136,7 +136,13 @@ services:
       # be non-empty to mean anything:
       #   MCP_JWT_TOKEN=some-long-random-value
       - MCP_JWT_TOKEN=${MCP_JWT_TOKEN:?set MCP_JWT_TOKEN in .env - the Bearer token agents must present on the SSE endpoint}
-    command: ["python", "mcp_server.py", "--base-url=http://backend:8080/api", "--transport=sse", "--port=8095"]
+    command: ["python", "mcp_server.py", "--base-url=http://backend:8080/api", "--transport=${MCP_TRANSPORT:-both}", "--port=8095"]
+    # WIKI4AI-154: the transport is now an operator switch (MCP_TRANSPORT in .env,
+    # modes: stdio|sse|http|streamable-http|both). The default stays `both` — the
+    # state WIKI4AI-256 shipped: `/sse` keeps serving every existing client while
+    # `/mcp` is live for the ones that move. A default of `sse` would silently pull
+    # `/mcp` out of the deployment — breaking for clients 256 already served. Host
+    # port 8099 (mapping 8099:8095) is unchanged by this card.
     depends_on:
       - backend
     restart: unless-stopped

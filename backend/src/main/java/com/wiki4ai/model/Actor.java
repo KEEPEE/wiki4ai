@@ -6,10 +6,14 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.Check;
 
 import java.time.LocalDateTime;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+
 
 /**
  * JPA Entity representing an actor in the coordination registry (WIKI4AI-131).
@@ -36,6 +40,10 @@ import java.util.Objects;
 @NoArgsConstructor
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
 @Builder
+// WIKI4AI-224: the same CHECK as V39 declares. The test profile builds its schema from
+// the entities (Flyway is off on H2), so an invariant living only in PostgreSQL could
+// not be tested at all — the arrangement V25 established for `capacity`.
+@Check(name = "chk_actors_capacity", constraints = "capacity >= 1")
 public class Actor {
 
     /** Actor kind: an AI agent. */
@@ -64,6 +72,51 @@ public class Actor {
 
     /** Presence status: present but occupied, do not hand new work over. */
     public static final String PRESENCE_BUSY = "busy";
+
+    /** Capacity of an actor that does not state one (same default as the V39 column). */
+    public static final int DEFAULT_CAPACITY = 1;
+
+    /**
+     * WIKI4AI-224: presence of an actor that ran into an error it did not clear.
+     * Read-side vocabulary only — see {@link #PRESENCE_WRITABLE} for why a heartbeat
+     * cannot store it yet.
+     */
+    public static final String PRESENCE_ERROR = "error";
+
+    /**
+     * WIKI4AI-224: presence a reader sees when {@code last_seen_at} is older than
+     * {@code wiki4ai.presence.stale-minutes}. It is DERIVED at read time and never
+     * written to the database: the stored value is what the actor reported, and the
+     * CHECK constraint {@code ck_actors_presence_status} (V17) does not admit it.
+     */
+    public static final String PRESENCE_OFFLINE = "offline";
+
+    /**
+     * WIKI4AI-224: the presence words a heartbeat may STORE in {@code presence_status}.
+     * This is the CHECK list of V17 mirrored in Java — the two must agree, and a test
+     * reads the migration to prove they do. Widening it is a migration, so it is not
+     * this story's call: {@code error} and {@code offline} are in
+     * {@link #PRESENCE_VOCABULARY} but not here.
+     */
+    public static final Set<String> PRESENCE_WRITABLE = Set.of(
+            PRESENCE_IDLE, PRESENCE_WORKING, PRESENCE_BUSY);
+
+    /**
+     * WIKI4AI-224: the presence vocabulary of the coordination layer —
+     * {@code idle | working | busy | error | offline}. Two harnesses that name the same
+     * state with different words must see the same value, so the set is canonical and
+     * {@link #PRESENCE_ALIASES} folds the synonyms into it.
+     */
+    public static final Set<String> PRESENCE_VOCABULARY = Set.of(
+            PRESENCE_IDLE, PRESENCE_WORKING, PRESENCE_BUSY, PRESENCE_ERROR, PRESENCE_OFFLINE);
+
+    /**
+     * WIKI4AI-224: accepted synonyms mapped to the canonical value they are stored as.
+     * A harness that says {@code running} means {@code working}; the alias is folded at
+     * the door, so {@code running} never reaches the database and both spellings read
+     * back identically.
+     */
+    public static final Map<String, String> PRESENCE_ALIASES = Map.of("running", PRESENCE_WORKING);
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -123,6 +176,13 @@ public class Actor {
      * the lifecycle state of the registry entry, 'presence_status' is what the
      * actor said about its current load. An archived actor is not usable for new
      * work; a 'busy' actor merely is currently occupied.
+     * <p>
+     * WIKI4AI-224: what is stored is always one of {@link #PRESENCE_WRITABLE} —
+     * a synonym like {@code running} is folded to its canonical word before it gets
+     * here (see {@link #PRESENCE_ALIASES}). The column stays RAW: age is applied only
+     * when the actor is read, never written back, so this field keeps answering
+     * "what did the agent report" and {@code presenceEffective} answers "how do we see
+     * it now".
      */
     @Column(name = "presence_status", nullable = false, length = 16)
     private String presenceStatus;
@@ -153,6 +213,39 @@ public class Actor {
      */
     @Column(name = "last_seen_event_id")
     private Long lastSeenEventId;
+
+    /**
+     * Runtime profile of the agent (WIKI4AI-224, V39): what hosts it. Free-form, with no
+     * CHECK and no enum — the vocabulary of harnesses is not closed, so a new harness
+     * arrives as a new value and not as a migration. No harness name belongs in the
+     * domain model. The same decision V33 records for {@code adapter_type}.
+     */
+    @Column(name = "harness_type", length = 64)
+    private String harnessType;
+
+    /** Where this agent answers from (URL or transport address). Not validated. */
+    @Column(name = "endpoint", length = 512)
+    private String endpoint;
+
+    /** Which model the agent drives. Free-form: ids are the provider's, not ours. */
+    @Column(name = "model", length = 128)
+    private String model;
+
+    /** Context window in tokens. Nullable: "not stated" is not 0. */
+    @Column(name = "context_window")
+    private Integer contextWindow;
+
+    /**
+     * How much concurrent work this agent can hold. At least 1 — the CHECK of V39,
+     * mirrored as {@link Check} above. Null means "not stated"; onCreate() resolves it
+     * to 1, the default the column carries.
+     */
+    @Column(name = "capacity", nullable = false)
+    private Integer capacity;
+
+    /** Opaque reference to the live session of that environment. Never interpreted. */
+    @Column(name = "session_ref", length = 128)
+    private String sessionRef;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
@@ -258,6 +351,33 @@ public class Actor {
         this.id = id;
     }
 
+    // ── Runtime profile (WIKI4AI-224, V39) ────────────────────────────────────
+
+    public void setHarnessType(String harnessType) {
+        this.harnessType = harnessType;
+    }
+
+    public void setEndpoint(String endpoint) {
+        this.endpoint = endpoint;
+    }
+
+    public void setModel(String model) {
+        this.model = model;
+    }
+
+    public void setContextWindow(Integer contextWindow) {
+        this.contextWindow = contextWindow;
+    }
+
+    /** No clamp here on purpose: a Java-side one would hide a value the CHECK refuses. */
+    public void setCapacity(Integer capacity) {
+        this.capacity = capacity;
+    }
+
+    public void setSessionRef(String sessionRef) {
+        this.sessionRef = sessionRef;
+    }
+
     @PrePersist
     protected void onCreate() {
         LocalDateTime now = LocalDateTime.now();
@@ -276,6 +396,12 @@ public class Actor {
         }
         if (presenceStatus == null || presenceStatus.isBlank()) {
             presenceStatus = PRESENCE_IDLE;
+        }
+        // V39: NOT NULL DEFAULT 1. A capacity that is not named means "not stated" and
+        // resolves to 1; a capacity that IS named is left alone, including a 0 the CHECK
+        // is there to refuse.
+        if (capacity == null) {
+            capacity = DEFAULT_CAPACITY;
         }
     }
 

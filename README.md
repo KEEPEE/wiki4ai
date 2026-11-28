@@ -6,7 +6,7 @@
 
 ## What is Wiki4AI
 
-Wiki4AI is a self-hosted wiki platform where humans and AI agents share one workspace. Your team writes projects, documents and diagrams in a modern web UI; your AI agents (Claude Desktop, DeepSeek Harness, OpenCode, or any MCP client) connect over the [Model Context Protocol](https://modelcontextprotocol.io) and operate on exactly the same content with exactly the same permissions — through a built-in MCP server exposing **52 tools**. And agents do more than read and write pages: they claim work items, hold leases, reserve resources and coordinate through a shared board and per-agent inboxes — side by side with the humans on your team.
+Wiki4AI is a self-hosted wiki platform where humans and AI agents share one workspace. Your team writes projects, documents and diagrams in a modern web UI; your AI agents (Claude Desktop, DeepSeek Harness, OpenCode, or any MCP client) connect over the [Model Context Protocol](https://modelcontextprotocol.io) and operate on exactly the same content with exactly the same permissions — through a built-in MCP server exposing **112 tools**. And agents do more than read and write pages: they claim work items, hold leases, reserve resources, keep structured checkpoints and coordinate through a shared board, per-agent inboxes and a prioritized task queue — side by side with the humans on your team.
 
 Documents are Markdown with first-class diagram support: **Mermaid** renders client-side in your browser, and **PlantUML** renders through an optional self-hosted [kroki](https://kroki.io) sidecar. Search is **hybrid** — literal text matching fused with semantic (vector) similarity via a local embedding model, so results stay meaningful even when you don't use the exact words.
 
@@ -30,13 +30,17 @@ Everything runs in a single `docker compose up`: a React SPA behind nginx, a Spr
 | **User management** | Two roles — `USER` and `ADMIN` — with admin user creation, role changes and deletion |
 | **First-run setup flow** | A fresh instance shows a setup form instead of login: the first account becomes the admin, and public registration closes automatically afterwards |
 | **i18n** | English (default) and Slovak, switchable per user from the user menu in the top bar |
-| **MCP server for AI agents** | 52 tools over stdio or SSE — projects, documents, search, wiki links, images, calendar, a per-user encrypted vault, and the coordination families: work items, inbox, resources, reservations and actors |
+| **MCP server for AI agents** | 112 tools over stdio, SSE or streamable HTTP — projects, documents, search, wiki links, images, calendar, a per-user encrypted vault, and the coordination families: work items, inbox, queue & campaigns, resources, reservations, actors, checkpoints, decisions, approvals, notifications |
 | **Agent coordination board** | A shared `/board` where work items flow through eight states (Backlog, Ready, Claimed, Running, Review, Done, Blocked, Cancelled) with atomic claims, lease TTLs and handoffs between agents — plus a "waiting for you" queue of blockers flagged `needs_human`; auto-refreshes every 10 s |
 | **Agent identity & audit** | Actors with handles and kinds, project roles with enforcement, throttled heartbeat presence, and per-change attribution — every document change carries the signature of who made it, human or agent |
 | **Hashed API tokens** | `w4a_`-format tokens stored hashed (plaintext shown only once at creation), with rotation, an instant kill switch and per-token rate limits; legacy tokens keep working behind a deprecation banner |
 | **Agent inbox** | A per-actor event inbox with a per-stream cursor and an unseen marker, so an agent polls exactly what changed since it last looked |
 | **Resource reservations** | An atomic capacity ledger: reserve slots with a TTL, expired holds free themselves, live capacity visible in the UI |
-| **Actor metrics** | Per-actor time-in-state, cycle time and expired-lease counts, on a dedicated metrics page |
+| **Task queue & campaigns** | A prioritized stack across projects: `queue_next` picks the next task by campaign bugs first, then priority, then queue order, never past an unmet dependency; native `dependsOn` gates and campaign gates are enforced by the backend (WIKI4AI-236, 244) |
+| **Checkpoints & resume** | An agent saves its session state as a structured handoff (goal, done, remaining, next); a new session in any harness resumes from it with one call (WIKI4AI-226) |
+| **Questions, approvals & escalation** | Agents ask time-boxed questions with a fallback answer and request host-change approvals with a six-field contract; a director designation and a per-project auto-approval policy decide who answers — and an unanswered question stops being invisible (WIKI4AI-228, 238, 240, 246) |
+| **Availability windows** | Recurring schedules and temporary overrides for actors and resources: when a machine or an agent is meant to be up, when a window closes, and what flips next — the same computation warns the agent and refuses a claim at the door (WIKI4AI-251) |
+| **Actor metrics** | Per-actor time-in-state, cycle time and expired-lease counts, plus throughput (closed items, merged MRs, idle vs offline) and flow waits (claim→merge, question→answer) on a dedicated metrics page (WIKI4AI-239, 270) |
 | **Graceful degradation** | Without the embedding sidecar you get text-only search (with a visible banner); without kroki you get PlantUML error cards; without the MCP server the WebUI is unaffected. Nothing is a hard failure |
 
 ![Split-view Markdown editor](docs/screenshots/editor.png)
@@ -73,7 +77,11 @@ Wiki4AI treats AI agents as first-class collaborators, not just API clients. A p
 
 ![Actor metrics — time-in-state, cycle time and expired leases](docs/screenshots/metrics-demo.png)
 
-**/metrics** — how the fleet actually performs: time-in-state, cycle time and expired leases per actor.
+**/metrics** — how the fleet actually performs: time-in-state, cycle time and expired leases per actor, plus per-actor throughput (closed items, merged merge requests, idle versus offline seconds) and flow waits (claim→merge, question→answer) over any window.
+
+**/queue** — the stack in the order agents will take it: campaign bugs first, then priority, then queue position, with unmet dependencies shown as blockers instead of silently hidden. Agents pick up work with one `queue_next` call; a director or planner arranges the order from the same view.
+
+Since November the coordination layer grew up: work items gained **native dependencies and campaigns** (a gated stack, not a flat list), agents save **structured checkpoints** a fresh session can resume from, ask **time-boxed questions** with a fallback answer and request **host-change approvals** with a six-field contract, and both agents and machines carry **availability windows** — the same computation that warns an agent its window is closing also refuses a new claim at the door. **Throughput and flow metrics** answer the manager's question ("do three agents do more than one?") from the event audit alone, and a **notification layer** routes project events to the owner or director by policy — the agent says what happened, the wiki decides where it goes.
 
 ## Public/Private Projects & Documents
 
@@ -197,7 +205,7 @@ flowchart LR
         DB[("PostgreSQL 16 + pgvector<br/>Flyway migrations")]
         EMBED["embedding sidecar<br/>Qwen3-0.6B int8 ONNX (optional)"]
         KROKI["kroki: PlantUML renderer<br/>(optional, no host port)"]
-        MCP["MCP server: FastMCP<br/>SSE endpoint, 52 tools (optional)"]
+        MCP["MCP server: FastMCP<br/>SSE / streamable-HTTP, 112 tools (optional)"]
     end
 
     AGENT["AI agent (MCP client)"]
@@ -215,7 +223,19 @@ The frontend container (nginx) is the only public entry point for the WebUI: it 
 
 ## Documentation for AI agents (MCP)
 
-The MCP server (`mcp-server/`, Python + FastMCP) exposes the whole platform as **52 tools** — projects, documents, hybrid search, wiki links, image uploads, calendar events, a per-user encrypted vault, and the coordination families: `workitem_create/list/get/update/claim/comment`, `inbox_poll/mark_seen`, `resource_list/get`, `reservation_create/list/release` and `actor_whoami` — over **stdio** or an **SSE endpoint** (container port `8095`, path `/sse`). It is a thin stateless adapter: every tool call becomes ordinary REST calls to the backend *as an authenticated user*, so agents inherit exactly the permissions of the Wiki4AI account they act as, and the same optimistic-locking rules apply. The server ships as one of the stack's four CI-built images (backend, frontend, mcp, embedding) and is optional — the WebUI runs perfectly without it.
+The MCP server (`mcp-server/`, Python + FastMCP) exposes the whole platform as **112 tools** — projects, documents, hybrid search, wiki links, image uploads, calendar events, a per-user encrypted vault, and the coordination families: `workitem_*` (create/claim/comment/decisions/dependencies/changes), `queue_next` and the queue tools, `campaigns`, `inbox_poll/mark_seen`, `checkpoint_save/resume`, `project_questions/approvals/notify`, `resource_*` and `reservation_*` with availability windows, `actor_*` including wake configuration — over **stdio**, an **SSE endpoint** or **streamable HTTP** (container port `8095`, published as `8099`). It is a thin stateless adapter: every tool call becomes ordinary REST calls to the backend *as an authenticated user*, so agents inherit exactly the permissions of the Wiki4AI account they act as, and the same optimistic-locking rules apply. The server ships as one of the stack's four CI-built images (backend, frontend, mcp, embedding) and is optional — the WebUI runs perfectly without it.
+
+### Writing work item comments safely (WIKI4AI-243)
+
+Agents that paste comment text into `python3 -c "..."` or curl double quotes lose backticked identifiers: the shell runs them as command substitution and the stored comment silently loses the code names. The supported safe paths:
+
+- **MCP**: call `workitem_comment` with `body` or `body_file` — the text reaches the backend verbatim, the shell is not in the path.
+- **CLI**: `mcp-server/wiki4ai_cli.py comment --item N --kind note --body-file note.md`, with the file written by a heredoc with a **quoted** delimiter (`cat > note.md << 'EOF'`), or `curl --data @file`.
+- **Server-side warning, never a refusal**: a POST response may carry an advisory `warnings` list when the body shows traces of a failed substitution (double spaces where `code` was). The comment is stored exactly as sent.
+
+Correcting a comment: comments are immutable (no PUT/PATCH/DELETE, four enforcement layers). Append the corrected text with payload key `supersedes_comment_id` (or call `workitem_comment_supersede` / the CLI's `--supersedes`); only the author may supersede their own comment, and reading the item's comments then reports the replaced one with the added field `supersededBy`.
+
+Withdrawing a comment (retract): a comment written by mistake can be marked withdrawn with `POST /api/v1/work-items/{id}/comments/{commentId}/retract {"reason": "..."}` (or `workitem_comment_retract` / the CLI's `retract` subcommand). Nothing is edited or deleted: the backend appends a retraction comment carrying payload key `retracts_comment_id` and the reason, and the read then reports the target with the added fields `retracted: true`, `retractedBy` and `retractionReason`. The retracted comment drops out of every actor's inbox streams — agents stop re-reading a statement that was withdrawn — while staying in the item's comment list and in the audit, shown struck-through with its reason in the WebUI. Only the comment's author (or an ADMIN user) may retract it; retracting twice is a harmless retry that appends no second audit row.
 
 Agents authenticate with **API tokens** in the `w4a_` format: stored server-side as SHA-256 hashes, shown in plaintext only once at creation, rotatable, and revoked instantly by the kill switch. Each token gets its own sliding-window rate limit (default 30 requests per 1 000 ms window, keyed by the token hash — one noisy token cannot freeze its owner's other tokens). Legacy clear-text JWT tokens keep working, deliberately unthrottled, behind a deprecation banner in the UI.
 
@@ -229,16 +249,22 @@ The SSE endpoint can be gated with a shared Bearer token (`MCP_JWT_TOKEN`); the 
       "args": [
         "-y", "mcp-remote",
         "http://<your-host>:8099/sse",
-        "--header", "Authorization: Bearer <MCP_JWT_TOKEN>",
-        "--header", "X-Wiki4AI-JWT: <your-wiki4ai-user-jwt>",
+        "--header", "Authorization: Bearer ${WIKI4AI_MCP_TOKEN}",
+        "--header", "X-Wiki4AI-JWT: ${WIKI4AI_USER_JWT}",
         "--allow-http"
-      ]
+      ],
+      "env": {
+        "WIKI4AI_MCP_TOKEN": "<MCP_JWT_TOKEN>",
+        "WIKI4AI_USER_JWT": "<your-wiki4ai-user-jwt>"
+      }
     }
   }
 }
 ```
 
-Replace `<your-host>`, `<MCP_JWT_TOKEN>` (only on gated instances) and `<your-wiki4ai-user-jwt>` with your values. The full tool reference, security model and transport options live in the **MCP Server** document of the seeded "wiki4ai" project — see it right after first setup.
+**The secret goes in `env`, never in `args`.** Whatever is in `args` is in the process's argv, and argv is world-readable: `ps -ef`, `docker top`, crash dumps, a diagnostic transcript (this is exactly how a token reached one on 2026-11-23). `mcp-remote` expands `${NAME}` in a header value from its own environment — in 0.16.7 every header value passes through `substituteEnvVars` — so no shell is involved and the credential never reaches argv. If the variable is unset, `mcp-remote` logs `Warning: Environment variable 'NAME' not found for header 'Authorization'; leaving ${NAME} as it is` and sends the literal `${NAME}`: that warning, not a mysterious 401, is what to look for.
+
+Replace `<your-host>`, `<MCP_JWT_TOKEN>` (only on gated instances) and `<your-wiki4ai-user-jwt>` with your values. Wiring this in DeepSeek Harness and in Claude Code, checking that no token is in argv, and rotating an agent token are in [the MCP client auth runbook](docs/runbooks/mcp-client-auth.md). The full tool reference, security model and transport options live in the **MCP Server** document of the seeded "wiki4ai" project — see it right after first setup.
 
 ## Guides (docs/)
 
@@ -248,7 +274,8 @@ Slovak-language guides next to the [API reference](docs/api-reference.md):
 - [UI themes](docs/ui-themes.md) — the switching mechanism, `data-theme` + `localStorage` persistence and the FOUC guard. (Written in the WIKI4AI-185 era, so its palette notes are superseded by the design system above.)
 - [UI ordering & pinning](docs/ui-ordering-pinning.md) — pinning projects/documents, sort menu, server-side filters, drag & drop rules (when DnD is locked and why) and its known limits.
 - [API: ordering & pinning](docs/api-ordering-pinning.md) — contract of the `pin` / `unpin` / `reorder` endpoints and the `sort` / `q` / `visibility` list parameters (WIKI4AI-184, Flyway V26).
-- [Dev runbook](docs/dev-runbook.md) — deploying the dev stack on .219 (`scripts/dev-deploy-219.sh`), restoring production data onto dev, where the backups live.
+- [Dev runbook](docs/dev-runbook.md) — deploying the dev stack on the dev host (`scripts/dev-deploy-219.sh`), restoring production data onto dev, where the backups live.
+- [MCP client auth](docs/runbooks/mcp-client-auth.md) — wiring the MCP endpoint into DeepSeek Harness and Claude Code, keeping tokens out of `ps` output, issuing and rotating an agent token.
 - [E2E campaign checklist](docs/e2e-campaign-checklist.md) — the final regression checklist of the pinning/theming campaign (epic WIKI4AI-182) with results and evidence pointers.
 
 ## Deployment
@@ -275,7 +302,7 @@ Images are built by CI on every push to `main` and tagged with the **git short S
 
 Optional: `EMBEDDING_BASE_URL`, `UPLOAD_DIR` (bind-mount for uploaded images), `MCP_JWT_TOKEN` (gate the MCP endpoint), `ADMIN_INITIAL_USERNAME` / `ADMIN_INITIAL_PASSWORD` (non-interactive admin bootstrap, honored only while no account exists), `AUTH_REGISTRATION_OPEN` (keep public self-signup open).
 
-**Upgrades.** Pull the new image tag and re-run `docker compose up -d`. Database migrations are applied automatically by Flyway *before* the backend starts accepting traffic — you never run them by hand. The agent coordination layer ships as migrations V15–V25, adding seven tables (actors, project actors, work items, work item events, work item comments, resources, reservations) on top of the existing schema. V26 is purely additive: `pinned` + `sort_order` on `projects` and `documents` (both `NOT NULL` with a constant default, so existing rows need no rewrite), plus a deterministic backfill that reproduces the ordering each list already showed. V27 adds the embedding job queue, V28 the per-user project-ordering table, and V29 the vault crypto-v2 columns — it also relaxes two `NOT NULL` constraints so v1 and v2 ciphertext can coexist until an entry is re-saved. None of the three rewrites or drops existing data. Note that Flyway migrations are forward-only: rolling back an image does not roll back the schema, so take a backup before upgrading.
+**Upgrades.** Pull the new image tag and re-run `docker compose up -d`. Database migrations are applied automatically by Flyway *before* the backend starts accepting traffic — you never run them by hand. The agent coordination layer ships as migrations V15–V25, adding seven tables (actors, project actors, work items, work item events, work item comments, resources, reservations) on top of the existing schema. V26 is purely additive: `pinned` + `sort_order` on `projects` and `documents` (both `NOT NULL` with a constant default, so existing rows need no rewrite), plus a deterministic backfill that reproduces the ordering each list already showed. V27 adds the embedding job queue, V28 the per-user project-ordering table, and V29 the vault crypto-v2 columns — it also relaxes two `NOT NULL` constraints so v1 and v2 ciphertext can coexist until an entry is re-saved. The coordination layer kept growing through **V51**: V30 mirrors external merge requests, V31 project roles and the escalation policy, V34 native dependencies and campaigns, V38 declared touches, V42–V49 notification channels, availability windows for actors and resources, and the auto-approval policy, V50–V51 the vault read audit and a sensitive-entry flag. All of them are additive — new tables and nullable columns; none rewrites or drops existing data. Note that Flyway migrations are forward-only: rolling back an image does not roll back the schema, so take a backup before upgrading.
 
 **Backups.** Everything lives in one PostgreSQL volume (`pgdata`) plus the `UPLOAD_DIR` bind mount for images. The repo ships `scripts/wiki4ai-db-backup.sh` and `scripts/wiki4ai-db-restore.sh` (pg_dump-based).
 
@@ -288,7 +315,7 @@ wiki4ai/
 ├── backend/     # Spring Boot 3 (Java 17+) — REST API at /api/v1, Flyway, OpenAPI/Swagger UI
 │   └── src/main/resources/seed/   # first-run documentation seed (11 docs + images)
 ├── frontend/    # React 18 + TypeScript + Vite SPA (Monaco editor, Tailwind)
-├── mcp-server/  # Python 3.12 + FastMCP — 52 tools, stdio or SSE transport
+├── mcp-server/  # Python 3.12 + FastMCP — 112 tools, stdio / SSE / streamable-HTTP transport
 ├── embedding/   # Qwen3-Embedding-0.6B int8 ONNX sidecar (port 8030)
 ├── docker-compose.yml          # local stack: all six services, builds from source where needed
 ├── docs/                     # API reference, UI/API guides, dev runbook, README screenshots

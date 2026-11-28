@@ -95,7 +95,7 @@ def mock_created_event_response():
         "startTime": None,
         "endTime": None,
         "visibility": "public",
-        "createdBy": "keepee",
+        "createdBy": "deploy",
         "createdAt": "2026-09-26T12:00:00",
         "updatedAt": "2026-09-26T12:00:00",
     }
@@ -116,7 +116,7 @@ def mock_listed_events_response():
             "startTime": None,
             "endTime": None,
             "visibility": "public",
-            "createdBy": "keepee",
+            "createdBy": "deploy",
             "createdAt": "2026-09-26T12:00:00",
             "updatedAt": "2026-09-26T12:00:00",
         },
@@ -131,7 +131,7 @@ def mock_listed_events_response():
             "startTime": "10:00:00",
             "endTime": "11:00:00",
             "visibility": "private",
-            "createdBy": "keepee",
+            "createdBy": "deploy",
             "createdAt": "2026-09-26T12:05:00",
             "updatedAt": "2026-09-26T12:05:00",
         },
@@ -360,7 +360,7 @@ class TestCalendarListEventsAPICall:
 # ─── Tests: calendar_list_events response format ──────────────────────────
 
 class TestCalendarListEventsResponseFormat:
-    """calendar_list_events returns a list of event dicts."""
+    """calendar_list_events returns {"items": [...]} (WIKI4AI-265 list wrap)."""
 
     @patch("mcp_server.urlopen")
     def test_returns_list_of_dicts(self, mock_urlopen, mock_listed_events_response):
@@ -368,11 +368,13 @@ class TestCalendarListEventsResponseFormat:
 
         result = calendar_list_events()
 
-        assert isinstance(result, list)
-        assert len(result) == 2
-        assert result[0]["id"] == 42
-        assert result[1]["startTime"] == "10:00:00"
-        assert result[1]["visibility"] == "private"
+        assert isinstance(result, dict)
+        items = result["items"]
+        assert isinstance(items, list)
+        assert len(items) == 2
+        assert items[0]["id"] == 42
+        assert items[1]["startTime"] == "10:00:00"
+        assert items[1]["visibility"] == "private"
 
     @patch("mcp_server.urlopen")
     def test_returns_empty_list(self, mock_urlopen):
@@ -380,7 +382,7 @@ class TestCalendarListEventsResponseFormat:
 
         result = calendar_list_events()
 
-        assert result == []
+        assert result == {"items": []}
 
 
 # ─── Tests: calendar_update_event API call ────────────────────────────────
@@ -526,9 +528,11 @@ class TestCalendarListEventTypesAPICall:
 
         result = calendar_list_event_types()
 
-        assert isinstance(result, list)
-        assert len(result) == 2
-        assert result[0] == {"id": 1, "name": "Agent task", "color": "#4f8cff", "createdAt": "2026-09-26T10:00:00"}
+        assert isinstance(result, dict)
+        items = result["items"]
+        assert isinstance(items, list)
+        assert len(items) == 2
+        assert items[0] == {"id": 1, "name": "Agent task", "color": "#4f8cff", "createdAt": "2026-09-26T10:00:00"}
 
 
 # ─── Tests: calendar_create_event_type ────────────────────────────────────

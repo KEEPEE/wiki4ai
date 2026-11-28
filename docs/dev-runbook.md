@@ -1,12 +1,12 @@
 # Wiki4AI — dev runbook (.219)
 
-Dev inštancia kampaňovej vetvy beží na `192.168.77.219` v dockge stacku
+Dev inštancia kampaňovej vetvy beží na `192.0.2.219` v dockge stacku
 `wiki4ai-campaign` (kontajnery `wiki4ai-campaign-{db,backend,frontend,mcp,embedding,kroki}`,
 PG volume `campaign_pgdata`).
 
-- **UI:** http://192.168.77.219:3016/
-- **Backend:** http://192.168.77.219:8086 (`/actuator/health`)
-- **Prod .4** (192.168.77.4) je samostatná inštancia — pri vývoji sa **nesahá**,
+- **UI:** http://192.0.2.219:3016/
+- **Backend:** http://192.0.2.219:8086 (`/actuator/health`)
+- **Prod .4** (192.0.2.4) je samostatná inštancia — pri vývoji sa **nesahá**,
   len čítať (dumpy, `docker ps`).
 
 ## Nasadenie dev
@@ -68,8 +68,8 @@ Pri každej ďalšej obnove prod → dev **najprv zálohuj aktuálny dev** do
 ## Rýchle kontroly
 
 ```bash
-curl -s http://192.168.77.219:8086/actuator/health   # {"status":"UP"}
-curl -s -o /dev/null -w '%{http_code}' http://192.168.77.219:3016/   # 200
+curl -s http://192.0.2.219:8086/actuator/health   # {"status":"UP"}
+curl -s -o /dev/null -w '%{http_code}' http://192.0.2.219:3016/   # 200
 ```
 
 Testy spúšťať z DSH kontajnera: frontend `npm run test:run` (903/903),

@@ -114,3 +114,99 @@ export function statusSecondsShares(
 export function isReleased(releasedAt: string | null | undefined): boolean {
   return releasedAt !== null && releasedAt !== undefined;
 }
+
+// ── The stack as a sorted list (WIKI4AI-236 vrstva 2) ────────────────────────
+
+/**
+ * The minimum the queue view reads off a work item. Structurally satisfied by
+ * `WorkItemDTO`; kept minimal so the derivation stays a pure function of data
+ * the board already fetched — no extra endpoint, no invented field.
+ */
+export interface QueueItemLike {
+  id: number;
+  title: string;
+  status: string;
+  priority: string | null;
+  labels: string[];
+  externalRef: string | null;
+}
+
+/** One row of the stack list: the item plus what the labels already say about it. */
+export interface QueueEntry {
+  id: number;
+  title: string;
+  status: string;
+  priority: string | null;
+  /** True when the item cannot move now — status 'blocked' or an unmet `after:` label. */
+  blocked: boolean;
+  /**
+   * Machine-readable reason, rendered through i18n: 'status' (the item sits in the
+   * blocked column), 'after-open' (the item it waits for is not done/cancelled),
+   * 'after-unresolved' (the referenced item is not among the loaded ones — the UI
+   * does not claim it is satisfied). Null when the item is not blocked.
+   */
+  reason: 'status' | 'after-open' | 'after-unresolved' | null;
+}
+
+const QUEUE_PRIORITY_RANK: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
+
+/** Terminal statuses: done and cancelled items are not part of the stack. */
+const QUEUE_TERMINAL = new Set(['done', 'cancelled']);
+
+/**
+ * The stack as the card asks for it: a SORTED list — priority first (urgent →
+ * low, unprioritised last), then id — with blocked items flagged, never hidden.
+ *
+ * Blocked is decided only from data the API sent: the item's own status, and its
+ * `after:<ref>` labels (the WIKI4AI-244 convention) resolved against the loaded
+ * items by externalRef or id. A reference that resolves to nothing is reported
+ * as unresolved, not as satisfied — the list never claims more than it knows.
+ */
+export function queueEntries(items: QueueItemLike[]): QueueEntry[] {
+  const byRef = new Map<string, QueueItemLike>();
+  for (const item of items) {
+    byRef.set(String(item.id), item);
+    if (item.externalRef !== null) byRef.set(item.externalRef, item);
+  }
+  const entries = items
+    .filter((item) => !QUEUE_TERMINAL.has(item.status))
+    .map((item): QueueEntry => {
+      let blocked: QueueEntry['blocked'] = false;
+      let reason: QueueEntry['reason'] = null;
+      if (item.status === 'blocked') {
+        blocked = true;
+        reason = 'status';
+      } else {
+        for (const label of item.labels) {
+          if (!label.startsWith('after:')) continue;
+          const ref = label.slice('after:'.length);
+          const target = byRef.get(ref);
+          if (target === undefined) {
+            blocked = true;
+            reason = 'after-unresolved';
+            break;
+          }
+          if (!QUEUE_TERMINAL.has(target.status)) {
+            blocked = true;
+            reason = 'after-open';
+            break;
+          }
+        }
+      }
+      return {
+        id: item.id,
+        title: item.title,
+        status: item.status,
+        priority: item.priority,
+        blocked,
+        reason,
+      };
+    });
+  entries.sort((a, b) => {
+    const rankA = QUEUE_PRIORITY_RANK[(a.priority ?? '').toLowerCase()] ?? 4;
+    const rankB = QUEUE_PRIORITY_RANK[(b.priority ?? '').toLowerCase()] ?? 4;
+    if (rankA !== rankB) return rankA - rankB;
+    return a.id - b.id;
+  });
+  return entries;
+}

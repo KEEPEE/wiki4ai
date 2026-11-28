@@ -2,15 +2,17 @@ package com.wiki4ai.service;
 
 import com.wiki4ai.dto.ProjectActorAssignDTO;
 import com.wiki4ai.dto.ProjectActorDTO;
+import com.wiki4ai.dto.ProjectActorUpdateAliasDTO;
 import com.wiki4ai.dto.ProjectActorUpdateRoleDTO;
 import com.wiki4ai.exception.BadRequestException;
 import com.wiki4ai.model.Actor;
 import com.wiki4ai.model.Project;
 import com.wiki4ai.model.ProjectActor;
-import com.wiki4ai.model.Role;
+import com.wiki4ai.model.ProjectEscalationPolicy;
 import com.wiki4ai.model.User;
 import com.wiki4ai.repository.ActorRepository;
 import com.wiki4ai.repository.ProjectActorRepository;
+import com.wiki4ai.repository.ProjectEscalationPolicyRepository;
 import com.wiki4ai.repository.ProjectRepository;
 import com.wiki4ai.repository.UserRepository;
 import jakarta.persistence.EntityNotFoundException;
@@ -44,6 +46,17 @@ import java.util.stream.Collectors;
  * the JWT filter grants ROLE_USER to everyone, so role checks in the filter
  * chain are useless (SPEC rule 8).
  * <p>
+ * <p>
+ * <b>Role aliases (WIKI4AI-228, D-97)</b> are a name, not a capability. An actor
+ * may additionally carry one of six aliases ({@code owner}, {@code director},
+ * {@code manager}, {@code worker}, {@code reviewer}, {@code observer}) that says
+ * what function they have in the project. {@link #hasAtLeast(Long, Long, String)}
+ * reads {@code role} and only {@code role}, so assigning an alias can never widen
+ * or narrow what the actor may write — granting a capability has to be an explicit
+ * role write, never a side effect of naming somebody. One alias per project is held
+ * by at most one actor: Postgres enforces it with the partial unique index of V31
+ * and this service enforces it too, because the H2 test schema never sees that index.
+ * <p>
  * Visibility follows {@code ProjectService} (WIKI4AI-99): someone else's private
  * project is reported as 404, so its existence is not revealed; public projects
  * are readable by anyone, writes still need the admin role.
@@ -62,6 +75,14 @@ public class ProjectActorService {
     private final ProjectRepository projectRepository;
     private final ActorRepository actorRepository;
     private final UserRepository userRepository;
+    private final ProjectEscalationPolicyRepository escalationPolicyRepository;
+    /**
+     * WIKI4AI-141: both ADMIN-role branches in this class ({@link #canSeePrivate} and
+     * {@link #isProjectAdmin}) are authorization decisions; they now run through
+     * {@link EffectiveAdmin#mayActAsAdmin} so an agent token stops inheriting its
+     * owner's role.
+     */
+    private final EffectiveAdmin effectiveAdmin;
 
     // ── Current-user resolution (same pattern as ActorService / ProjectService) ─
 
@@ -118,6 +139,24 @@ public class ProjectActorService {
 
         return assignments.stream()
                 .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * WIKI4AI-224: ids of the actors assigned to a project, for the {@code projectId}
+     * filter of {@code GET /api/v1/actors}. Same membership rows
+     * ({@code project_actors}, V16) and the same visibility rule as
+     * {@link #listProjectActors}: an unknown project, or a private project the caller
+     * may not see, is 404 — so the two endpoints cannot disagree about who is a
+     * member, and neither can leak a private project's roster.
+     * <p>
+     * Ids, not DTOs: the caller is listing actors and needs the set to filter by.
+     */
+    public List<Long> memberActorIds(Long projectId, String username) {
+        User user = resolveUser(username);
+        Project project = requireVisibleProject(projectId, user);
+        return projectActorRepository.findByProjectId(project.getId()).stream()
+                .map(ProjectActor::getActorId)
                 .collect(Collectors.toList());
     }
 
@@ -183,6 +222,61 @@ public class ProjectActorService {
         assignment.setRole(role);
 
         return convertToDTO(saveAssignment(assignment, project.getId(), actorId));
+    }
+
+    /**
+     * Assign — or clear — the role alias of an actor in a project
+     * (WIKI4AI-228, D-97). Requires the project's admin role.
+     * <p>
+     * Errors: unknown project / unassigned actor 404; an alias outside the six
+     * 400 with the allowed list spelled out, because the caller is usually an agent
+     * acting on that message; an alias already held by a <em>different</em> actor in
+     * the same project 409 naming the current holder, so the fix is obvious.
+     * <p>
+     * Clearing is a first-class operation: {@code roleAlias} null or blank removes
+     * the alias. Moving an alias to another actor is therefore two calls (clear,
+     * then assign) — between them the project has no holder for that alias, which is
+     * honest but not atomic. An atomic move is a deliberate follow-up, not something
+     * to invent here.
+     * <p>
+     * When the alias is {@code director}, the project's escalation policy keeps a
+     * mirror of this assignment in the same transaction, so a reader of the policy
+     * sees the same answer as a reader of the actor rows. The alias is the source of
+     * truth; the mirror is written only through this method.
+     */
+    @Transactional
+    public ProjectActorDTO assignRoleAlias(Long projectId, Long actorId,
+                                           ProjectActorUpdateAliasDTO dto, String username) {
+        User user = requireUser(username);
+        Project project = requireProject(projectId);
+        checkProjectVisible(project, user);
+        requireProjectAdmin(project, user, "assign aliases of");
+
+        if (dto == null) {
+            throw new BadRequestException("A body with 'roleAlias' is required; "
+                    + "send \"roleAlias\": null to clear an alias");
+        }
+        String alias = normalizeAlias(dto.getRoleAlias());
+
+        ProjectActor assignment = requireAssignment(project.getId(), actorId);
+
+        if (alias != null) {
+            projectActorRepository.findByProjectIdAndRoleAlias(project.getId(), alias)
+                    .filter(holder -> !holder.getActorId().equals(actorId))
+                    .ifPresent(holder -> {
+                        // GlobalExceptionHandler maps IllegalArgumentException -> 409 Conflict.
+                        throw new IllegalArgumentException(
+                                "Actor " + holder.getActorId() + " already holds the alias '"
+                                        + alias + "' in project " + project.getId()
+                                        + " — one actor per project per alias. Clear it there"
+                                        + " first, or choose another alias.");
+                    });
+        }
+
+        assignment.setRoleAlias(alias);
+        ProjectActor saved = saveAssignment(assignment, project.getId(), actorId);
+        syncDirectorMirror(project.getId(), actorId, alias);
+        return convertToDTO(saved);
     }
 
     /**
@@ -265,6 +359,35 @@ public class ProjectActorService {
      * for their owner or an ADMIN — anyone else gets 404 so the existence of
      * someone else's private project is not revealed.
      */
+    /**
+     * Shared read door for other services in this package (WIKI4AI-228): resolve
+     * the caller, load the project, apply the visibility rule. Someone else's
+     * private project is 404, so its existence is not revealed.
+     * <p>
+     * Package-private on purpose. The visibility and admin rules must have ONE
+     * implementation: a second service that re-derived them would be a second
+     * source of truth, and the two would drift exactly like the comment-kind
+     * vocabulary does between Java and the MCP server.
+     */
+    Project requireVisibleProject(Long projectId, String username) {
+        User user = resolveUser(username);
+        Project project = requireProject(projectId);
+        checkProjectVisible(project, user);
+        return project;
+    }
+
+    /**
+     * Shared write door: the read door plus the project-admin check. Returns the
+     * project so the caller can keep using it without re-loading.
+     */
+    Project requireVisibleProjectForAdmin(Long projectId, String username, String action) {
+        User user = resolveUser(username);
+        Project project = requireProject(projectId);
+        checkProjectVisible(project, user);
+        requireProjectAdmin(project, user, action);
+        return project;
+    }
+
     private Project requireVisibleProject(Long projectId, User user) {
         Project project = requireProject(projectId);
         checkProjectVisible(project, user);
@@ -281,7 +404,7 @@ public class ProjectActorService {
         }
         boolean isOwner = project.getOwner() != null
                 && user.getId() != null && user.getId().equals(project.getOwner().getId());
-        return isOwner || user.getRole() == Role.ADMIN;
+        return isOwner || effectiveAdmin.mayActAsAdmin(user);
     }
 
     private void checkProjectVisible(Project project, User user) {
@@ -315,7 +438,7 @@ public class ProjectActorService {
         if (user == null) {
             return false;
         }
-        if (user.getRole() == Role.ADMIN) {
+        if (effectiveAdmin.mayActAsAdmin(user)) {
             return true;
         }
         if (project.getOwner() != null
@@ -385,6 +508,51 @@ public class ProjectActorService {
      * Normalize and validate the role ('viewer' | 'worker' | 'planner' | 'admin');
      * null/blank defaults to 'viewer'.
      */
+    /**
+     * Normalize an alias: trim, lowercase, null/blank means "clear". An alias
+     * outside the six is 400 with the list spelled out — the caller is usually an
+     * agent that acts on exactly that sentence.
+     */
+    private String normalizeAlias(String alias) {
+        if (alias == null || alias.isBlank()) {
+            return null;
+        }
+        String normalized = alias.trim().toLowerCase(Locale.ROOT);
+        if (!ProjectActor.ALIASES.contains(normalized)) {
+            throw new BadRequestException("Invalid role alias '" + alias
+                    + "'. Allowed values: " + String.join(", ", ProjectActor.ALIASES)
+                    + " (or null to clear)");
+        }
+        return normalized;
+    }
+
+    /**
+     * Keep the policy's {@code directorActorId} mirror in step with the alias, in
+     * the caller's transaction. The alias is the source of truth: the mirror is set
+     * when this actor becomes the director and dropped when the actor stops being
+     * one, and nothing here can invent a director that no alias names.
+     */
+    private void syncDirectorMirror(Long projectId, Long actorId, String alias) {
+        boolean becomesDirector = ProjectActor.ALIAS_DIRECTOR.equals(alias);
+        ProjectEscalationPolicy policy = escalationPolicyRepository.findById(projectId).orElse(null);
+
+        if (policy == null) {
+            if (!becomesDirector) {
+                return;
+            }
+            policy = ProjectEscalationPolicy.builder().projectId(projectId).build();
+        }
+
+        if (becomesDirector) {
+            policy.setDirectorActorId(actorId);
+        } else if (actorId.equals(policy.getDirectorActorId())) {
+            policy.setDirectorActorId(null);
+        } else {
+            return;
+        }
+        escalationPolicyRepository.save(policy);
+    }
+
     private String normalizeRole(String role) {
         if (role == null || role.isBlank()) {
             return ProjectActor.ROLE_VIEWER;
@@ -428,6 +596,7 @@ public class ProjectActorService {
                 .projectId(assignment.getProjectId())
                 .actorId(assignment.getActorId())
                 .role(assignment.getRole())
+                .roleAlias(assignment.getRoleAlias())
                 .createdAt(assignment.getCreatedAt())
                 .build();
     }

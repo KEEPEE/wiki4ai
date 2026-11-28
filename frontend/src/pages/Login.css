@@ -56,7 +56,7 @@
 .auth-subtitle {
   text-align: center;
   font-size: 0.875rem;
-  color: var(--color-text-muted, #8b8fa3);
+  color: var(--text-muted);
   margin: -1rem 0 1.5rem;
   line-height: 1.5;
 }

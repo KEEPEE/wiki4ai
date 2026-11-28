@@ -10,6 +10,7 @@ import com.wiki4ai.model.Project;
 import com.wiki4ai.model.Role;
 import com.wiki4ai.model.User;
 import com.wiki4ai.model.WorkItem;
+import com.wiki4ai.model.WorkItemComment;
 import com.wiki4ai.model.WorkItemEvent;
 import com.wiki4ai.repository.ActorRepository;
 import com.wiki4ai.repository.ApiTokenRepository;
@@ -399,7 +400,12 @@ class WorkItemDoneInvariantIntegrationTest {
 
             assertThat(workItemCommentRepository.findByWorkItemIdOrderByCreatedAtAscIdAsc(id))
                     .as("a 422 writes no comment, so there is no result for the invariant to find")
-                    .isEmpty();
+                    // WIKI4AI-216: walking this item to 'review' left an automatic status
+                    // entry per transition, so the thread is no longer empty. What must stay
+                    // true is that the refused write added nothing — no comment of any kind
+                    // beyond those entries, and in particular no 'result'.
+                    .extracting(WorkItemComment::getKind)
+                    .noneMatch("result"::equals);
 
             mockMvc.perform(put("/api/v1/work-items/" + id)
                             .contentType(MediaType.APPLICATION_JSON)

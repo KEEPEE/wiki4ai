@@ -196,34 +196,86 @@ class AuthServiceTest {
     class NamedApiTokenTests {
 
         @Test
-        @DisplayName("should generate infinite-expiry token when expiresAt is null")
-        void shouldGenerateInfiniteTokenWhenExpiresAtIsNull() {
+        @DisplayName("WIKI4AI-254: null expiresAt mints with the default 30-day lifetime, never infinite")
+        void shouldDefaultToFiniteLifetimeWhenExpiresAtIsNull() {
             // given
             User user = User.builder().id(1L).username("tokenuser").email("token@example.com").password("$2a$10.hashed").build();
             when(userRepository.findByUsername("tokenuser")).thenReturn(Optional.of(user));
 
-            // Mock the infinite token method (not the regular generateToken)
-            when(jwtUtil.generateInfiniteToken("tokenuser")).thenReturn("mock-infinite-token");
+            // The minting must go through generateToken WITH an expiry date. The old
+            // branch called generateInfiniteToken and produced a JWT with no 'exp'.
+            when(jwtUtil.generateToken(eq("tokenuser"), eq("ACCESS"), any(), any(java.util.Date.class)))
+                    .thenReturn("smoke-named-token");
 
-            // Override transactionTemplate to return a proper TokenResponseDTO
-            com.wiki4ai.dto.TokenResponseDTO mockResponse = com.wiki4ai.dto.TokenResponseDTO.builder()
-                    .accessToken("mock-infinite-token")
-                    .name("Agent")
-                    .expiresAt(null)
-                    .createdAt(java.time.LocalDateTime.now())
-                    .tokenId(1L)
-                    .build();
-            when(transactionTemplate.execute(any())).thenReturn(mockResponse);
+            // Run the real transaction callback so the resolved expiry is observable.
+            when(transactionTemplate.execute(any())).thenAnswer(inv ->
+                    ((org.springframework.transaction.support.TransactionCallback<com.wiki4ai.dto.TokenResponseDTO>)
+                            inv.getArgument(0)).doInTransaction(null));
+
+            java.time.LocalDateTime before = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC);
 
             // when
             var response = authService.generateNamedApiToken("tokenuser", "Agent", null);
 
-            // then — should call generateInfiniteToken, NOT generateToken with expiryDate
+            // then — generateToken with an expiry ~30 days out, and never the infinite mint
+            org.mockito.ArgumentCaptor<java.util.Date> expiryCaptor =
+                    org.mockito.ArgumentCaptor.forClass(java.util.Date.class);
+            verify(jwtUtil).generateToken(eq("tokenuser"), eq("ACCESS"), any(), expiryCaptor.capture());
+            verify(jwtUtil, org.mockito.Mockito.never()).generateInfiniteToken(any());
+
             assertThat(response).isNotNull();
-            assertThat(response.getAccessToken()).isEqualTo("mock-infinite-token");
+            assertThat(response.getAccessToken()).isEqualTo("smoke-named-token");
             assertThat(response.getName()).isEqualTo("Agent");
-            assertThat(response.getExpiresAt()).isNull();
-            verify(jwtUtil).generateInfiniteToken("tokenuser");
+            assertThat(response.getExpiresAt()).isNotNull();
+            java.time.Duration expected = java.time.Duration.between(before, response.getExpiresAt());
+            assertThat(expected).isBetween(
+                    java.time.Duration.ofDays(30).minusMinutes(5),
+                    java.time.Duration.ofDays(30).plusMinutes(5));
+            java.time.Instant jwtExpiry = expiryCaptor.getValue().toInstant();
+            assertThat(jwtExpiry).isBetween(
+                    java.time.Instant.now().plus(java.time.Duration.ofDays(30).minusMinutes(5)),
+                    java.time.Instant.now().plus(java.time.Duration.ofDays(30).plusMinutes(5)));
+        }
+
+        @Test
+        @DisplayName("WIKI4AI-254: ttlMinutes sets the lifetime when expiresAt is null")
+        void shouldApplyTtlMinutesWhenExpiresAtIsNull() {
+            User user = User.builder().id(1L).username("ttluser").email("ttl@example.com").password("$2a$10.hashed").build();
+            when(userRepository.findByUsername("ttluser")).thenReturn(Optional.of(user));
+            when(jwtUtil.generateToken(eq("ttluser"), eq("ACCESS"), any(), any(java.util.Date.class)))
+                    .thenReturn("smoke-ttl-token");
+            when(transactionTemplate.execute(any())).thenAnswer(inv ->
+                    ((org.springframework.transaction.support.TransactionCallback<com.wiki4ai.dto.TokenResponseDTO>)
+                            inv.getArgument(0)).doInTransaction(null));
+
+            java.time.LocalDateTime before = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC);
+
+            var response = authService.generateNamedApiToken("ttluser", "TtlToken", null, 60);
+
+            assertThat(response).isNotNull();
+            assertThat(response.getExpiresAt()).isNotNull();
+            java.time.Duration expected = java.time.Duration.between(before, response.getExpiresAt());
+            assertThat(expected).isBetween(java.time.Duration.ofMinutes(55), java.time.Duration.ofMinutes(65));
+            verify(jwtUtil, org.mockito.Mockito.never()).generateInfiniteToken(any());
+        }
+
+        @Test
+        @DisplayName("WIKI4AI-254: an explicit expiresAt still wins over ttlMinutes")
+        void explicitExpiresAtWinsOverTtlMinutes() {
+            User user = User.builder().id(1L).username("bothuser").email("both@example.com").password("$2a$10.hashed").build();
+            when(userRepository.findByUsername("bothuser")).thenReturn(Optional.of(user));
+            when(jwtUtil.generateToken(eq("bothuser"), eq("ACCESS"), any(), any(java.util.Date.class)))
+                    .thenReturn("smoke-both-token");
+            when(transactionTemplate.execute(any())).thenAnswer(inv ->
+                    ((org.springframework.transaction.support.TransactionCallback<com.wiki4ai.dto.TokenResponseDTO>)
+                            inv.getArgument(0)).doInTransaction(null));
+
+            java.time.LocalDateTime expiryDate = java.time.LocalDateTime.of(2027, 12, 31, 23, 59);
+
+            var response = authService.generateNamedApiToken("bothuser", "BothToken", expiryDate, 60);
+
+            assertThat(response).isNotNull();
+            assertThat(response.getExpiresAt()).isEqualTo(expiryDate);
         }
 
         @Test

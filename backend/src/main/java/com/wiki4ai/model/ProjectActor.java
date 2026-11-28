@@ -8,7 +8,11 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * JPA Entity representing an actor assigned to a project (WIKI4AI-132).
@@ -53,6 +57,68 @@ public class ProjectActor {
     /** Role: may manage the project's actors (assign, change role, remove). */
     public static final String ROLE_ADMIN = "admin";
 
+    // ── Role aliases (WIKI4AI-228, D-97) ─────────────────────────────────────
+    //
+    // D-97: „Nič sa nepremenúva. Nové mená rolí sú aditívne aliasy na existujúci
+    // strop (observer→viewer, reviewer→worker, manager→planner, owner/director→admin).
+    // API vracia pôvodnú rolu a alias len pridáva do nového poľa.“
+    //
+    // An alias names the FUNCTION a person has in the project (who is the director,
+    // who is the reviewer). It is not a capability: ProjectActorService.hasAtLeast
+    // reads `role` and only `role`, so granting an alias can never widen or narrow
+    // what an actor may write. That is asserted by a test, because the difference
+    // between „this is the director“ and „the director may therefore do X“ is exactly
+    // where a permission bug would hide.
+
+    /** Alias: the human owner of the project, holder of the reserved categories. */
+    public static final String ALIAS_OWNER = "owner";
+
+    /** Alias: decides on behalf of the owner within the project's mandate. */
+    public static final String ALIAS_DIRECTOR = "director";
+
+    /** Alias: arranges work for others. */
+    public static final String ALIAS_MANAGER = "manager";
+
+    /** Alias: does the work. Same word as the role, kept as an alias for symmetry. */
+    public static final String ALIAS_WORKER = "worker";
+
+    /** Alias: reviews others' merge requests and work items. */
+    public static final String ALIAS_REVIEWER = "reviewer";
+
+    /** Alias: reads only. */
+    public static final String ALIAS_OBSERVER = "observer";
+
+    /**
+     * The role each alias normally pairs with, exactly as D-97 maps it. Informational:
+     * the API reports it so an admin who assigns `director` to an actor whose role is
+     * `viewer` can see the mismatch and fix the assignment deliberately. Nothing in
+     * the backend raises or lowers a role because of this map — a capability change
+     * has to be an explicit write, never a side effect of naming somebody.
+     */
+    public static final Map<String, String> ALIAS_TO_ROLE = Map.of(
+            ALIAS_OWNER, ROLE_ADMIN,
+            ALIAS_DIRECTOR, ROLE_ADMIN,
+            ALIAS_MANAGER, ROLE_PLANNER,
+            ALIAS_WORKER, ROLE_WORKER,
+            ALIAS_REVIEWER, ROLE_WORKER,
+            ALIAS_OBSERVER, ROLE_VIEWER);
+
+    /** The six aliases the V31 CHECK constraint allows, in the order D-97 lists them. */
+    public static final Set<String> ALIASES = new LinkedHashSet<>(
+            List.of(ALIAS_OWNER, ALIAS_DIRECTOR, ALIAS_MANAGER,
+                    ALIAS_WORKER, ALIAS_REVIEWER, ALIAS_OBSERVER));
+
+    /**
+     * The role an alias pairs with, or null when the alias is not one of the six.
+     * Never throws, so a caller can use it to describe an invalid value.
+     */
+    public static String roleForAlias(String alias) {
+        if (alias == null) {
+            return null;
+        }
+        return ALIAS_TO_ROLE.get(alias.trim().toLowerCase());
+    }
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -68,6 +134,18 @@ public class ProjectActor {
     /** 'viewer' | 'worker' | 'planner' | 'admin'. */
     @Column(name = "role", nullable = false, length = 16)
     private String role;
+
+    /**
+     * 'owner' | 'director' | 'manager' | 'worker' | 'reviewer' | 'observer', or null
+     * when the actor carries no alias. Additive column of V31 (WIKI4AI-228): the
+     * stored {@code role} above is unchanged by it and remains the only thing the
+     * capability checks read. At most one actor per project may hold a given alias —
+     * enforced in Postgres by the partial unique index {@code uq_pa_project_role_alias}
+     * and in the service, because the H2 test schema is generated from entities and
+     * never sees that index.
+     */
+    @Column(name = "role_alias", length = 16)
+    private String roleAlias;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
@@ -93,6 +171,15 @@ public class ProjectActor {
      */
     public void setRole(String role) {
         this.role = role;
+    }
+
+    /**
+     * Set the alias, or null to clear it. The value is validated by the service
+     * before it reaches here: an alias outside the six is 400 Bad Request, and a
+     * second actor with the same alias in one project is 409 Conflict.
+     */
+    public void setRoleAlias(String roleAlias) {
+        this.roleAlias = roleAlias;
     }
 
     /**
@@ -135,6 +222,7 @@ public class ProjectActor {
                 ", projectId=" + projectId +
                 ", actorId=" + actorId +
                 ", role='" + role + '\'' +
+                ", roleAlias='" + roleAlias + '\'' +
                 '}';
     }
 }

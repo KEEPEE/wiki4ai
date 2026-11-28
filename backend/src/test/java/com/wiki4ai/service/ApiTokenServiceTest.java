@@ -49,6 +49,21 @@ class ApiTokenServiceTest {
     private static final String ALICE = "token_alice";
     private static final String BOB = "token_bob";
 
+    /**
+     * WIKI4AI-253: the test profile runs with {@code security.enabled=false}, so the
+     * real {@code JwtUtil} (a {@code @ConditionalOnProperty} bean) is not in the
+     * context. The legacy-token exchange has to re-verify a signed credential, so this
+     * class supplies one. Declared at class level, not inside the nested class: a mock
+     * declared on a {@code @Nested} class lands in a context the enclosing class's
+     * beans cannot see, and the service under test would then find no verifier at all.
+     * <p>
+     * It is a mock, not a real signer: signature verification is
+     * {@code JwtAuthenticationFilterTest}'s job (which drives the same gate with a
+     * real, signed, expiry-less token). What is under test here is the table.
+     */
+    @org.springframework.boot.test.mock.mockito.MockBean
+    private com.wiki4ai.config.JwtUtil jwtUtil;
+
     @Autowired
     private ApiTokenService apiTokenService;
 
@@ -1096,5 +1111,206 @@ class ApiTokenServiceTest {
                 .createdAt(createdAt)
                 .build();
         return apiTokenRepository.saveAndFlush(row);
+    }
+
+    // ── Legacy named tokens (WIKI4AI-253) ─────────────────────────────────────
+
+    /**
+     * The transition gate and the exchange, against the real database.
+     * <p>
+     * A legacy row is what production actually holds: {@code token_value} carrying a
+     * clear-text JWT with no {@code exp}, {@code token_hash} null, {@code expires_at}
+     * null. The three sentences the story is named by are decided here, in the layer
+     * that owns the table: a registered row vouches for its token, a revoked row does
+     * not, and no row means no authentication.
+     * <p>
+     * {@code JwtUtil} is mocked here on purpose: the test profile runs with
+     * {@code security.enabled=false}, so the real bean (a
+     * {@code @ConditionalOnProperty} bean) is not in the context, and verifying a
+     * signature is not what this class is about — {@code JwtAuthenticationFilterTest}
+     * drives the same gate with a real, signed, expiry-less token. What is under test
+     * here is the table: which row vouches for which credential, and what a revoke
+     * does to a credential that is already cached.
+     */
+    @Nested
+    @DisplayName("WIKI4AI-253: legacy named token — registration gate and exchange")
+    class LegacyNamedTokenTransition {
+
+        /** Credentials this fake JwtUtil will vouch for, and the claims it reads in them. */
+        private final java.util.Map<String, io.jsonwebtoken.Claims> verifiable =
+                new java.util.HashMap<>();
+
+        @BeforeEach
+        void stubSignatureVerification() {
+            verifiable.clear();
+            org.mockito.BDDMockito.given(jwtUtil.parseAccessTokenAllowingMissingExpiry(
+                            org.mockito.ArgumentMatchers.anyString()))
+                    .willAnswer(invocation ->
+                            Optional.ofNullable(verifiable.get(invocation.getArgument(0))));
+        }
+
+        /** A credential the fake verifier accepts as an ACCESS token with no exp. */
+        private String mintInfiniteCredential(String username) {
+            String credential = "demo-legacy-named-jwt-" + java.util.UUID.randomUUID();
+            verifiable.put(credential, io.jsonwebtoken.Jwts.claims().subject(username).build());
+            return credential;
+        }
+
+        /** A credential the fake verifier reads as an ACCESS token that DOES carry an exp. */
+        private String mintCredentialWithExpiry(String username) {
+            String credential = "demo-named-jwt-with-expiry-" + java.util.UUID.randomUUID();
+            verifiable.put(credential, io.jsonwebtoken.Jwts.claims()
+                    .subject(username)
+                    .expiration(new java.util.Date(System.currentTimeMillis() + 600_000L))
+                    .build());
+            return credential;
+        }
+
+        private ApiToken saveLegacyRow(String username, String name, String credential,
+                                       LocalDateTime expiresAt) {
+            User owner = userRepository.findByUsername(username).orElseThrow();
+            return apiTokenRepository.save(ApiToken.builder()
+                    .user(owner)
+                    .name(name)
+                    .tokenValue(credential)
+                    .expiresAt(expiresAt)
+                    .build());
+        }
+
+        @Test
+        @DisplayName("registrovaný infinite JWT: the row vouches for it and names it")
+        void registeredLegacyTokenResolves() {
+            String credential = mintInfiniteCredential(ALICE);
+            ApiToken row = saveLegacyRow(ALICE, "Agent", credential, null);
+
+            ApiTokenService.LegacyTokenRegistration registration =
+                    apiTokenService.findRegisteredLegacyToken(credential, ALICE).orElseThrow();
+
+            assertThat(registration.tokenId()).isEqualTo(row.getId());
+            assertThat(registration.name()).isEqualTo("Agent");
+            assertThat(registration.username()).isEqualTo(ALICE);
+        }
+
+        @Test
+        @DisplayName("revokovaný infinite JWT: refused, and the cache does not keep it alive")
+        void revokedLegacyTokenIsRefusedImmediately() {
+            String credential = mintInfiniteCredential(ALICE);
+            ApiToken row = saveLegacyRow(ALICE, "Agent", credential, null);
+
+            // First call accepts it and caches the registration.
+            assertThat(apiTokenService.findRegisteredLegacyToken(credential, ALICE)).isPresent();
+
+            apiTokenService.revokeToken(row.getId(), ALICE);
+
+            assertThat(apiTokenService.findRegisteredLegacyToken(credential, ALICE))
+                    .as("a revoked legacy row must stop the token on its next request")
+                    .isEmpty();
+        }
+
+        @Test
+        @DisplayName("neregistrovaný JWT bez exp: no row, no authentication")
+        void unregisteredTokenIsRefused() {
+            String neverStored = mintInfiniteCredential(ALICE);
+
+            assertThat(apiTokenService.findRegisteredLegacyToken(neverStored, ALICE)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("a row belonging to another account does not vouch for this caller")
+        void foreignAccountIsNotVouchedFor() {
+            String credential = mintInfiniteCredential(ALICE);
+            saveLegacyRow(ALICE, "Agent", credential, null);
+
+            assertThat(apiTokenService.findRegisteredLegacyToken(credential, BOB)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("a legacy row whose expires_at has passed is refused")
+        void expiredLegacyRowIsRefused() {
+            String credential = mintInfiniteCredential(ALICE);
+            saveLegacyRow(ALICE, "Agent", credential, LocalDateTime.now().minusDays(1));
+
+            assertThat(apiTokenService.findRegisteredLegacyToken(credential, ALICE)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("the exchange mints a hashed replacement, returned once, and leaves the old row live")
+        void exchangeMintsHashedReplacementOnce() {
+            String credential = mintInfiniteCredential(ALICE);
+            ApiToken oldRow = saveLegacyRow(ALICE, "Agent", credential, null);
+
+            ApiTokenCreatedDTO exchanged =
+                    apiTokenService.exchangeLegacyToken("Bearer " + credential, ALICE).orElseThrow();
+
+            assertThat(exchanged.getToken())
+                    .startsWith(ApiToken.HASHED_TOKEN_PREFIX)
+                    .hasSize(ApiToken.HASHED_TOKEN_PREFIX.length() + ApiTokenService.TOKEN_BODY_LENGTH);
+            assertThat(exchanged.getMetadata().getName()).isEqualTo("Agent");
+
+            // The new token is stored hashed only — same discipline as every other token.
+            ApiToken newRow = apiTokenRepository.findById(exchanged.getMetadata().getId()).orElseThrow();
+            assertThat(newRow.getTokenValue()).isNull();
+            assertThat(newRow.getTokenHash()).isEqualTo(ApiTokenService.sha256Hex(exchanged.getToken()));
+            assertThat(newRow.toString()).doesNotContain(exchanged.getToken());
+
+            // The replacement works immediately.
+            assertThat(apiTokenService.authenticate(exchanged.getToken())).isPresent();
+
+            // The old row is NOT revoked by the exchange: it stays usable until its
+            // owner revokes it, which is what keeps a lost response from turning into a
+            // permanently locked-out account.
+            ApiToken stillOld = apiTokenRepository.findById(oldRow.getId()).orElseThrow();
+            assertThat(stillOld.getRevokedAt()).isNull();
+            assertThat(apiTokenService.findRegisteredLegacyToken(credential, ALICE)).isPresent();
+        }
+
+        @Test
+        @DisplayName("after the owner revokes the legacy row, the old credential is dead at once")
+        void oldCredentialDiesOnRevocation() {
+            String credential = mintInfiniteCredential(ALICE);
+            ApiToken oldRow = saveLegacyRow(ALICE, "Agent", credential, null);
+
+            assertThat(apiTokenService.exchangeLegacyToken("Bearer " + credential, ALICE)).isPresent();
+            apiTokenService.revokeToken(oldRow.getId(), ALICE);
+
+            assertThat(apiTokenService.findRegisteredLegacyToken(credential, ALICE)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("the exchange refuses anything that is not a registered, expiry-less legacy token")
+        void exchangeRefusesEverythingElse() {
+            // A token that carries an exp: it authenticates normally and needs no door here.
+            String withExpiry = mintCredentialWithExpiry(ALICE);
+            saveLegacyRow(ALICE, "WithExpiry", withExpiry, null);
+            assertThat(apiTokenService.exchangeLegacyToken("Bearer " + withExpiry, ALICE)).isEmpty();
+
+            // An expiry-less credential that no row vouches for.
+            String neverStored = mintInfiniteCredential(ALICE);
+            assertThat(apiTokenService.exchangeLegacyToken("Bearer " + neverStored, ALICE)).isEmpty();
+
+            // A hashed w4a_ token: it has no legacy row and may not mint tokens at all.
+            String hashed = create("exchange-probe", ALICE).getToken();
+            assertThat(apiTokenService.exchangeLegacyToken("Bearer " + hashed, ALICE)).isEmpty();
+
+            // Nothing presented at all.
+            assertThat(apiTokenService.exchangeLegacyToken(null, ALICE)).isEmpty();
+            assertThat(apiTokenService.exchangeLegacyToken("Bearer ", ALICE)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("the exchange response carries no old credential and no hash")
+        void exchangeResponseLeaksNothingButTheNewSecret() {
+            String credential = mintInfiniteCredential(ALICE);
+            saveLegacyRow(ALICE, "Agent", credential, null);
+
+            ApiTokenCreatedDTO exchanged =
+                    apiTokenService.exchangeLegacyToken("Bearer " + credential, ALICE).orElseThrow();
+
+            String rendered = exchanged.getMetadata().toString();
+            assertThat(rendered)
+                    .doesNotContain(credential)
+                    .doesNotContain(ApiTokenService.sha256Hex(exchanged.getToken()))
+                    .doesNotContain(ApiTokenService.sha256Hex(credential));
+        }
     }
 }

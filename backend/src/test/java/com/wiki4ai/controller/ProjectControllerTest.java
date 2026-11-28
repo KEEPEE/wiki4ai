@@ -59,6 +59,8 @@ class ProjectControllerTest {
 
     @MockBean
     private ProjectService projectService;
+    @MockBean
+    private com.wiki4ai.service.WorkItemCommentService workItemCommentService;
 
     private final LocalDateTime now = LocalDateTime.of(2024, 5, 16, 10, 0);
 
@@ -290,6 +292,45 @@ class ProjectControllerTest {
                             .content(objectMapper.writeValueAsString(invalidDto)))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.errors.name").exists());
+        }
+    
+
+        @Test
+        @DisplayName("PUT /{slug} with requireUpToDateBase reaches the service (D-99)")
+        void putWithRequireUpToDateBaseReachesTheService() throws Exception {
+            ProjectDTO updated = createSampleProject();
+            updated.setRequireUpToDateBase(true);
+            given(projectService.updateProjectBySlug(eq("test-project"), any(ProjectUpdateDTO.class), any(String.class)))
+                    .willReturn(updated);
+
+            mockMvc.perform(put("/api/v1/projects/test-project")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\": \"Test Project\", \"requireUpToDateBase\": true}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.requireUpToDateBase").value(true));
+
+            ArgumentCaptor<ProjectUpdateDTO> captor = ArgumentCaptor.forClass(ProjectUpdateDTO.class);
+            verify(projectService).updateProjectBySlug(eq("test-project"), captor.capture(), any(String.class));
+            assertThat(captor.getValue().getRequireUpToDateBase()).isTrue();
+        }
+
+        @Test
+        @DisplayName("PUT /{slug} without the key leaves the switch unmentioned — absent is not false (D-99)")
+        void putWithoutTheSwitchKeyLeavesItUnmentioned() throws Exception {
+            ProjectDTO updated = createSampleProject();
+            given(projectService.updateProjectBySlug(eq("test-project"), any(ProjectUpdateDTO.class), any(String.class)))
+                    .willReturn(updated);
+
+            mockMvc.perform(put("/api/v1/projects/test-project")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\": \"Test Project\", \"description\": \"len popis\"}"))
+                    .andExpect(status().isOk());
+
+            ArgumentCaptor<ProjectUpdateDTO> captor = ArgumentCaptor.forClass(ProjectUpdateDTO.class);
+            verify(projectService).updateProjectBySlug(eq("test-project"), captor.capture(), any(String.class));
+            // null, nie false: keby absent znamenal false, každá bežná aktualizácia by
+            // vypla politiku, ktorú niekto vedome zapnul.
+            assertThat(captor.getValue().getRequireUpToDateBase()).isNull();
         }
     }
 

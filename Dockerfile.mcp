@@ -24,4 +24,4 @@ HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
 
 EXPOSE 8095
 
-CMD ["python", "mcp_server.py", "--base-url=http://wiki4ai-backend:8080/api", "--transport=sse", "--port=8095"]
+CMD ["python", "mcp_server.py", "--base-url=http://wiki4ai-backend:8080/api", "--transport=both", "--port=8095"]

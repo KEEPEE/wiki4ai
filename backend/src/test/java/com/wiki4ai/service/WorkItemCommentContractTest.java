@@ -49,14 +49,227 @@ class WorkItemCommentContractTest {
     }
 
     @Nested
+    @DisplayName("the review kind (WIKI4AI-230)")
+    class Review {
+
+
+        @Test
+        @DisplayName("change_id is optional, and when present it is a positive number")
+        void changeIdIsOptionalButTyped() {
+            // Optional is the whole point: a review of the item as a whole stays legal,
+            // so this field cannot be added as a required one without breaking every
+            // review comment written until now.
+            assertThatCode(() -> WorkItemCommentContract.validate("review", payload("verdict", "ok")))
+                    .doesNotThrowAnyException();
+
+            // A quoted number is a different type, and the thing it names is an id.
+            assertThatThrownBy(() -> WorkItemCommentContract.validate("review",
+                    payload("verdict", "ok", "change_id", "12")))
+                    .isInstanceOf(CommentContractException.class)
+                    .hasMessageContaining("change_id");
+
+            assertThatThrownBy(() -> WorkItemCommentContract.validate("review",
+                    payload("verdict", "ok", "change_id", 0)))
+                    .isInstanceOf(CommentContractException.class)
+                    .hasMessageContaining("positive");
+        }
+
+        @Test
+        @DisplayName("verdict is required")
+        void verdictIsRequired() {
+            assertThatThrownBy(() -> WorkItemCommentContract.validate("review", null))
+                    .isInstanceOf(CommentContractException.class)
+                    .hasMessageContaining("'verdict' is required");
+        }
+
+        @Test
+        @DisplayName("a verdict outside the three is named together with the three")
+        void unknownVerdictNamesTheAllowedOnes() {
+            // The error is the documentation: a caller that invents a verdict has to
+            // learn the real vocabulary from the response, not from the source.
+            assertThatThrownBy(() -> WorkItemCommentContract.validate(
+                    "review", Map.of("verdict", "looks good to me")))
+                    .isInstanceOf(CommentContractException.class)
+                    .hasMessageContaining("must be one of: ok, ok-with-notes, blocker");
+        }
+
+        @Test
+        @DisplayName("all three verdicts are accepted")
+        void everyVerdictIsAccepted() {
+            for (String verdict : WorkItemCommentContract.REVIEW_VERDICTS) {
+                WorkItemCommentContract.validate("review", Map.of("verdict", verdict));
+            }
+        }
+
+        @Test
+        @DisplayName("a verdict that is not a string is a contract break")
+        void nonStringVerdictIsRejected() {
+            assertThatThrownBy(() -> WorkItemCommentContract.validate(
+                    "review", Map.of("verdict", true)))
+                    .isInstanceOf(CommentContractException.class)
+                    .hasMessageContaining("'verdict' must be one of");
+        }
+    }
+
+    @Nested
+    @DisplayName("the question kind (WIKI4AI-246)")
+    class Question {
+
+        @Test
+        @DisplayName("a question without a time and a fallback cannot be filed")
+        void timeAndFallbackAreRequired() {
+            // This is the whole point of the kind. The acceptance criterion says an
+            // agent never waits forever, and a kind that can exist without a deadline
+            // and without an answer to fall back on cannot honour it.
+            assertThatThrownBy(() -> WorkItemCommentContract.validate("question", payload(
+                    "blocking", true)))
+                    .isInstanceOf(CommentContractException.class)
+                    .hasMessageContaining("'deadline' is required")
+                    .hasMessageContaining("'default_if_no_answer' is required");
+        }
+
+        @Test
+        @DisplayName("a deadline is parsed, not admired")
+        void deadlineAcceptsTheShapesHumansWrite() {
+            for (String deadline : List.of("2026-11-25",
+                    "2026-11-25T17:00:00+01:00",
+                    "2026-11-25T16:00:00Z")) {
+                WorkItemCommentContract.validate("question", payload(
+                        "blocking", false, "deadline", deadline,
+                        "default_if_no_answer", "proceed with the smaller option"));
+            }
+        }
+
+        @Test
+        @DisplayName("'Friday' is not a deadline")
+        void vagueDeadlineIsRejected() {
+            assertThatThrownBy(() -> WorkItemCommentContract.validate("question", payload(
+                    "blocking", true, "deadline", "Friday",
+                    "default_if_no_answer", "proceed")))
+                    .isInstanceOf(CommentContractException.class)
+                    .hasMessageContaining("must be an ISO 8601 date or date-time");
+        }
+
+        @Test
+        @DisplayName("blocking is a flag, so a string is not a flag")
+        void blockingMustBeBoolean() {
+            assertThatThrownBy(() -> WorkItemCommentContract.validate("question", payload(
+                    "blocking", "true", "deadline", "2026-11-25",
+                    "default_if_no_answer", "proceed")))
+                    .isInstanceOf(CommentContractException.class)
+                    .hasMessageContaining("'blocking' must be true or false");
+        }
+
+        @Test
+        @DisplayName("a recommendation nobody offered is rejected")
+        void recommendedMustBeOneOfTheOptions() {
+            assertThatThrownBy(() -> WorkItemCommentContract.validate("question", payload(
+                    "blocking", false, "deadline", "2026-11-25",
+                    "default_if_no_answer", "proceed",
+                    "recommended", "merge the stack")))
+                    .isInstanceOf(CommentContractException.class)
+                    .hasMessageContaining("needs 'options' to choose from");
+
+            assertThatThrownBy(() -> WorkItemCommentContract.validate("question", payload(
+                    "blocking", false, "deadline", "2026-11-25",
+                    "default_if_no_answer", "proceed",
+                    "options", List.of("merge bottom-up", "wait for the pipeline"),
+                    "recommended", "start a new stack")))
+                    .isInstanceOf(CommentContractException.class)
+                    .hasMessageContaining("'recommended' must be one of the options");
+        }
+
+        @Test
+        @DisplayName("an open question with no options is still a question")
+        void optionsAreOptional() {
+            WorkItemCommentContract.validate("question", payload(
+                    "blocking", true, "deadline", "2026-11-25",
+                    "default_if_no_answer", "keep the current behaviour"));
+        }
+    }
+
+    @Nested
+    @DisplayName("the approval_request kind (WIKI4AI-240)")
+    class ApprovalRequest {
+
+        @Test
+        @DisplayName("host, command, reason, risk, rollback, verification — all six, all text")
+        void sixRequiredTextFields() {
+            assertThat(WorkItemCommentContract.requiredFields("approval_request"))
+                    .extracting(WorkItemCommentContract.Field::name)
+                    .containsExactly("host", "command", "reason", "risk", "rollback", "verification");
+            assertThat(WorkItemCommentContract.requiredFields("approval_request"))
+                    .extracting(WorkItemCommentContract.Field::type)
+                    .containsOnly(WorkItemCommentContract.FieldType.TEXT);
+        }
+
+        @Test
+        @DisplayName("patch is optional — 'príkaz alebo patch': command always says how, patch may carry what")
+        void patchIsOptionalButTyped() {
+            assertThatCode(() -> WorkItemCommentContract.validate("approval_request",
+                    completePayloadOf("approval_request")))
+                    .doesNotThrowAnyException();
+
+            Map<String, Object> withPatch = completePayloadOf("approval_request");
+            withPatch.put("patch", "diff -u a/etc/udev/rules.d/99-kvm.rules ...");
+            assertThatCode(() -> WorkItemCommentContract.validate("approval_request", withPatch))
+                    .doesNotThrowAnyException();
+
+            Map<String, Object> patchAsNumber = completePayloadOf("approval_request");
+            patchAsNumber.put("patch", 42);
+            assertViolates("approval_request", patchAsNumber, "'patch' must be a non-empty text");
+        }
+
+        @Test
+        @DisplayName("a missing rollback is a contract break — a rollback nobody wrote down is no rollback")
+        void missingRollbackIsAViolation() {
+            Map<String, Object> payload = completePayloadOf("approval_request");
+            payload.remove("rollback");
+            assertViolates("approval_request", payload, "'rollback' is required");
+        }
+
+        @Test
+        @DisplayName("deadline is optional and typed (WIKI4AI-238, D-100): absent means no explicit deadline")
+        void deadlineIsOptionalButTyped() {
+            // Absent: the request validates and behaves exactly as !88 shipped it.
+            assertThatCode(() -> WorkItemCommentContract.validate("approval_request",
+                    completePayloadOf("approval_request")))
+                    .doesNotThrowAnyException();
+
+            // Present in any of the three shapes the question deadline accepts —
+            // one key, one parser, one meaning.
+            for (String shape : List.of("2026-11-25", "2026-11-25T18:00:00+01:00",
+                    "2026-11-25T17:00:00Z")) {
+                Map<String, Object> withDeadline = completePayloadOf("approval_request");
+                withDeadline.put("deadline", shape);
+                assertThatCode(() -> WorkItemCommentContract.validate("approval_request", withDeadline))
+                        .as("deadline shape '%s'", shape)
+                        .doesNotThrowAnyException();
+            }
+
+            Map<String, Object> badDeadline = completePayloadOf("approval_request");
+            badDeadline.put("deadline", "okolo tretej");
+            assertViolates("approval_request", badDeadline,
+                    "'deadline' must be an ISO 8601 date or date-time");
+        }
+    }
+
+    @Nested
     @DisplayName("the vocabulary")
     class Vocabulary {
 
         @Test
-        @DisplayName("exactly the six kinds of SPEC exist")
-        void exactlySixKinds() {
+        @DisplayName("exactly the nine kinds exist (230 added review, 246 added question, 240 added approval_request)")
+        void exactlyNineKinds() {
+            // WIKI4AI-230: 'review' is additive — the six kinds that existed before
+            // keep their names and their contracts unchanged. WIKI4AI-246 adds
+            // 'question' the same way and WIKI4AI-240 adds 'approval_request' the
+            // same way. This test is the lock on the vocabulary, so it moves when
+            // the vocabulary does, on purpose.
             assertThat(WorkItemCommentContract.kinds())
-                    .containsExactlyInAnyOrder("status", "note", "result", "blocker", "handoff", "decision");
+                    .containsExactlyInAnyOrder(
+                            "status", "note", "result", "blocker", "handoff", "decision", "review",
+                            "question", "approval_request");
         }
 
         @Test
@@ -137,6 +350,12 @@ class WorkItemCommentContractTest {
                 "decision, what",
                 "decision, why",
                 "decision, applies_to",
+                "approval_request, host",
+                "approval_request, command",
+                "approval_request, reason",
+                "approval_request, risk",
+                "approval_request, rollback",
+                "approval_request, verification",
         })
         @DisplayName("every required field of every kind is required")
         void everyRequiredFieldIsRequired(String kind, String field) {
@@ -147,7 +366,7 @@ class WorkItemCommentContractTest {
         }
 
         @ParameterizedTest(name = "{0} with no payload at all → 422")
-        @ValueSource(strings = {"result", "blocker", "handoff", "decision"})
+        @ValueSource(strings = {"result", "blocker", "handoff", "decision", "approval_request"})
         @DisplayName("a kind with required fields and no payload is a violation, not a default")
         void missingPayloadIsAViolation(String kind) {
             assertThatThrownBy(() -> WorkItemCommentContract.validate(kind, null))
@@ -281,6 +500,19 @@ class WorkItemCommentContractTest {
         }
 
         @Test
+        @DisplayName("WIKI4AI-229: a decision may carry supersedes_decision_id — the contract stays a minimum")
+        void decisionCarriesTheRegisterKey() {
+            Map<String, Object> payload = completePayloadOf("decision");
+            payload.put("supersedes_decision_id", 577L);
+
+            assertThatCode(() -> WorkItemCommentContract.validate("decision", payload))
+                    .as("the register's 'nahrádza' rides the open payload contract, exactly like"
+                            + " supersedes_comment_id (WIKI4AI-243) rode it before — the extra rules"
+                            + " for the key are the service's, not the contract table's")
+                    .doesNotThrowAnyException();
+        }
+
+        @Test
         @DisplayName("an empty array satisfies an array requirement")
         void emptyArrayIsAnArray() {
             Map<String, Object> payload = completePayloadOf("result");
@@ -315,6 +547,92 @@ class WorkItemCommentContractTest {
         }
     }
 
+    @Nested
+    @DisplayName("the checkpoint block of a handoff (WIKI4AI-226)")
+    class Checkpoint {
+
+        private Map<String, Object> completeCheckpoint() {
+            return payload("goal", "ship WIKI4AI-226",
+                    "done", List.of("contract edit", "resume endpoint"),
+                    "remaining", List.of("MCP tools", "snapshots"),
+                    "next", "implement checkpoint_save in mcp_server.py");
+        }
+
+        @Test
+        @DisplayName("a handoff WITHOUT the block is exactly the old handoff (D-85 regression)")
+        void handoffWithoutCheckpointIsUnchanged() {
+            assertThatCode(() -> WorkItemCommentContract.validate("handoff",
+                    payload("to_handle", "wic-agent", "context", "plain handoff")))
+                    .doesNotThrowAnyException();
+        }
+
+        @Test
+        @DisplayName("an incomplete checkpoint is a 422 naming every missing field")
+        void incompleteCheckpointNamesMissingFields() {
+            assertViolates("handoff",
+                    payload("to_handle", "wic-agent", "context", "resume me",
+                            "checkpoint", payload("goal", "half a state",
+                                    "done", List.of("one thing"))),
+                    "'checkpoint.remaining' is required", "'checkpoint.next' is required");
+        }
+
+        @Test
+        @DisplayName("a complete checkpoint passes beside the handoff's own contract")
+        void completeCheckpointIsValid() {
+            assertThatCode(() -> WorkItemCommentContract.validate("handoff",
+                    payload("to_handle", "wic-agent", "context", "checkpoint handoff",
+                            "checkpoint", completeCheckpoint())))
+                    .doesNotThrowAnyException();
+        }
+
+        @Test
+        @DisplayName("checkpoint must be an object, not a string or a list")
+        void checkpointBlockMustBeAnObject() {
+            assertViolates("handoff",
+                    payload("to_handle", "wic-agent", "context", "x",
+                            "checkpoint", "just prose"),
+                    "'checkpoint' must be an object with the fields goal, done, remaining, next");
+        }
+
+        @Test
+        @DisplayName("typed optional fields are typed only when present")
+        void optionalCheckpointFieldsAreTypedWhenPresent() {
+            Map<String, Object> checkpoint = completeCheckpoint();
+            checkpoint.put("in_progress", List.of("wiki4ai-226-checkpoint branch, MR !99"));
+            checkpoint.put("doc_links", List.of("docs/coordination.md"));
+            assertThatCode(() -> WorkItemCommentContract.validate("handoff",
+                    payload("to_handle", "wic-agent", "context", "x", "checkpoint", checkpoint)))
+                    .doesNotThrowAnyException();
+
+            checkpoint.put("binding_rules", "D-85");   // a string where an array is promised
+            assertViolates("handoff",
+                    payload("to_handle", "wic-agent", "context", "x", "checkpoint", checkpoint),
+                    "'checkpoint.binding_rules' must be an array");
+        }
+
+        @Test
+        @DisplayName("the block's violations are collected with the kind's own ones")
+        void blockViolationsJoinTheKindsOwnViolations() {
+            // One response names everything: the handoff's missing context AND the
+            // checkpoint's missing remaining — the caller fixes one request, not two.
+            assertViolates("handoff",
+                    payload("to_handle", "wic-agent",
+                            "checkpoint", payload("goal", "g", "done", List.of())),
+                    "'context' is required", "'checkpoint.remaining' is required",
+                    "'checkpoint.next' is required");
+        }
+
+        @Test
+        @DisplayName("the block belongs to handoff — other kinds keep their free payloads")
+        void otherKindsAreNotCheckpointValidated() {
+            // A 'note' carrying a 'checkpoint'-shaped key is prose the contract never
+            // promised to type; typing it would change what a note is (D-85).
+            assertThatCode(() -> WorkItemCommentContract.validate("note",
+                    payload("checkpoint", payload("goal", "untyped here"))))
+                    .doesNotThrowAnyException();
+        }
+    }
+
     /** A payload that satisfies the whole contract of {@code kind}. */
     private static Map<String, Object> completePayloadOf(String kind) {
         return switch (kind) {
@@ -323,6 +641,15 @@ class WorkItemCommentContractTest {
             case "blocker" -> payload("blocking", "no access to the registry", "needs_human", true);
             case "handoff" -> payload("to_handle", "wic-stranger-agent", "context", "needs the frontend part");
             case "decision" -> payload("what", "H2 for tests", "why", "speed", "applies_to", "backend tests");
+            case "question" -> payload("blocking", true, "deadline", "2026-11-25",
+                    "default_if_no_answer", "proceed with the smaller change");
+            case "approval_request" -> payload(
+                    "host", "gpu-box-01 (192.0.2.219)",
+                    "command", "modprobe kvm && modprobe kvm_amd (credential: vault entry 74)",
+                    "reason", "runner needs /dev/kvm for the Android emulator job",
+                    "risk", "a wrong module name fails the modprobe and changes nothing",
+                    "rollback", "rmmod kvm_amd; revert the udev rule added by the command",
+                    "verification", "ls -l /dev/kvm exists and the emulator job's smoke test passes");
             default -> payload();
         };
     }

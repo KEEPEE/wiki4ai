@@ -78,6 +78,20 @@ public class DocumentService {
      */
     private final RequestActorResolver requestActorResolver;
 
+    /**
+     * WIKI4AI-234: the secret guard runs before every guarded document write
+     * (create/update/patch). One direction only — the guard reads vault material,
+     * never documents — so no dependency cycle.
+     */
+    private final SecretGuardService secretGuardService;
+    /**
+     * WIKI4AI-141: private-record visibility is an authorization decision. The ADMIN
+     * half of {@link #canSeePrivate} and of the list/search "sees all" filter now
+     * requires a credential that may carry the role — a {@code read}-scope agent token
+     * of an ADMIN owner no longer sees other users' private projects and documents.
+     */
+    private final EffectiveAdmin effectiveAdmin;
+
     // ── Visibility (WIKI4AI-99) ───────────────────────────────────────────────
     // PRIVATE documents are visible only to their owner and ADMIN users — even
     // inside a public project. For everyone else they are reported as 404 /
@@ -101,14 +115,15 @@ public class DocumentService {
 
     /**
      * Whether the given user may see a private record (project or document):
-     * its owner or an ADMIN.
+     * its owner or an ADMIN — and since WIKI4AI-141 only when the credential of the
+     * current request may carry that role (human session or {@code admin}-scope token).
      */
     private boolean canSeePrivate(Long ownerId, Role userRole, Long userId) {
         if (userId == null) {
             return false;
         }
         boolean isOwner = ownerId != null && userId.equals(ownerId);
-        return isOwner || userRole == Role.ADMIN;
+        return isOwner || (userRole == Role.ADMIN && effectiveAdmin.credentialMayCarryAdmin());
     }
 
     /**
@@ -271,7 +286,7 @@ public class DocumentService {
         Pageable pageable = PageRequest.of(Math.max(page, 0), Math.max(pageSize, 1));
         // ADMIN sees every document in the project; everyone else only public ones
         // plus their own private ones (SQL-level filter keeps page totals correct).
-        boolean seesAll = user != null && user.getRole() == Role.ADMIN;
+        boolean seesAll = effectiveAdmin.mayActAsAdmin(user);
         Page<Document> result = seesAll
                 ? documentRepository.findAllByProjectIdFiltered(projectId, needle, sortKey, pageable)
                 : documentRepository.findVisibleByProjectIdFiltered(
@@ -538,6 +553,12 @@ public class DocumentService {
         // the authenticated creator and never comes from the client.
         validateVisibility(dto.getVisibility());
 
+        // WIKI4AI-234: the secret guard runs BEFORE the document is stored. Internal
+        // writes (first-run seeder, migration import) pass a null username and are
+        // deliberately not guarded, so no existing internal flow can start failing.
+        guardDocumentWrite("dokument", dto.getTitle(), dto.getContent(), null, username,
+                dto.getAllowSecretFindings());
+
         Document document = new Document();
         document.setTitle(dto.getTitle());
         document.setContent(dto.getContent());
@@ -636,6 +657,11 @@ public class DocumentService {
 
         permissionService.checkPermission(username, document.getProject().getId(), Permission.UPDATE);
 
+        // WIKI4AI-234: scan the text the update would write (content, or the strings
+        // an edit chain would introduce) BEFORE anything changes.
+        guardDocumentWrite("dokument", dto.getTitle(), dto.getContent(), dto.getContentEdits(),
+                username, dto.getAllowSecretFindings());
+
         checkExpectedVersion(dto, document);
         int editsApplied = applyUpdate(dto, document);
 
@@ -682,6 +708,11 @@ public class DocumentService {
 
         permissionService.checkPermission(username, projectId, Permission.UPDATE);
 
+        // WIKI4AI-234: same guard as updateDocument — this path is what the MCP
+        // update_document tool and the WebUI take.
+        guardDocumentWrite("dokument", dto.getTitle(), dto.getContent(), dto.getContentEdits(),
+                username, dto.getAllowSecretFindings());
+
         checkExpectedVersion(dto, document);
         int editsApplied = applyUpdate(dto, document);
 
@@ -700,6 +731,34 @@ public class DocumentService {
             result.setEditsApplied(editsApplied);
         }
         return result;
+    }
+
+    /**
+     * WIKI4AI-234: the single document-side door of the secret guard. Scans the title
+     * and the text the write would store — full content, or the strings an edit chain
+     * would introduce (the {@code find} strings are deliberately NOT scanned: they
+     * quote what is already stored, and refusing a cleanup edit for naming the secret
+     * it removes would punish exactly the repair we want).
+     */
+    private void guardDocumentWrite(String channel, String title, String content,
+                                    List<ContentEditDTO> edits, String username,
+                                    Boolean allowSecretFindings) {
+        List<SecretGuardService.Segment> segments = new ArrayList<>();
+        if (title != null) {
+            segments.add(new SecretGuardService.Segment("titulok", title));
+        }
+        if (content != null) {
+            segments.add(new SecretGuardService.Segment("obsah", content));
+        }
+        if (edits != null) {
+            for (ContentEditDTO edit : edits) {
+                if (edit != null && edit.getReplace() != null) {
+                    segments.add(new SecretGuardService.Segment("edit", edit.getReplace()));
+                }
+            }
+        }
+        secretGuardService.guard(channel, segments, username,
+                Boolean.TRUE.equals(allowSecretFindings));
     }
 
     /**

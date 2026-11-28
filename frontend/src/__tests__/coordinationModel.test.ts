@@ -12,6 +12,7 @@ import {
   isReservationExpired,
   reservationRemainingMs,
   sharePercent,
+  queueEntries,
   statusSecondsShares,
 } from '../pages/coordinationModel';
 
@@ -82,5 +83,63 @@ describe('formatDurationSeconds (formatting, not computing)', () => {
     expect(formatDurationSeconds(null, t)).toBeNull();
     expect(formatDurationSeconds(Number.NaN, t)).toBeNull();
     expect(formatDurationSeconds(-1, t)).toBeNull();
+  });
+});
+
+// ── WIKI4AI-236 vrstva 2: the stack as a sorted list ────────────────────────
+
+const q = (id: number, status: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  title: `Item ${id}`,
+  status,
+  priority: null,
+  labels: [],
+  externalRef: null,
+  ...extra,
+});
+
+describe('queueEntries (WIKI4AI-236)', () => {
+  it('sorts by priority (urgent first, unprioritised last), then id', () => {
+    const entries = queueEntries([
+      q(3, 'ready', { priority: 'low' }),
+      q(1, 'ready', { priority: 'urgent' }),
+      q(2, 'ready', { priority: 'high' }),
+      q(4, 'backlog' ),
+      q(5, 'ready', { priority: 'medium' }),
+    ]);
+    expect(entries.map((e) => e.id)).toEqual([1, 2, 5, 3, 4]);
+  });
+
+  it('drops done and cancelled — the stack is what is still to do', () => {
+    const entries = queueEntries([q(1, 'done'), q(2, 'cancelled'), q(3, 'ready')]);
+    expect(entries.map((e) => e.id)).toEqual([3]);
+  });
+
+  it('flags status-blocked items, keeping them in the list', () => {
+    const entries = queueEntries([q(1, 'blocked')]);
+    expect(entries[0].blocked).toBe(true);
+    expect(entries[0].reason).toBe('status');
+  });
+
+  it('flags an after: label whose target is not done/cancelled', () => {
+    const entries = queueEntries([
+      q(1, 'ready', { labels: ['after:WIKI4AI-9'] }),
+      q(2, 'running', { externalRef: 'WIKI4AI-9' }),
+    ]);
+    expect(entries.find((e) => e.id === 1)?.reason).toBe('after-open');
+  });
+
+  it('an after: label whose target is done does not block', () => {
+    const entries = queueEntries([
+      q(1, 'ready', { labels: ['after:WIKI4AI-9'] }),
+      q(2, 'done', { externalRef: 'WIKI4AI-9' }),
+    ]);
+    expect(entries.find((e) => e.id === 1)?.blocked).toBe(false);
+  });
+
+  it('an after: label that resolves to nothing is unresolved, not satisfied', () => {
+    const entries = queueEntries([q(1, 'ready', { labels: ['after:OTHER-1'] })]);
+    expect(entries[0].blocked).toBe(true);
+    expect(entries[0].reason).toBe('after-unresolved');
   });
 });

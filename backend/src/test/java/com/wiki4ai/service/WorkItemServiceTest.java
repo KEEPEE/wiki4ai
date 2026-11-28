@@ -22,6 +22,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.access.AccessDeniedException;
 
@@ -38,6 +39,8 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -86,6 +89,42 @@ class WorkItemServiceTest {
      */
     @Mock
     private WorkItemCommentRepository workItemCommentRepository;
+
+    /**
+     * Added for WIKI4AI-236: {@code WorkItemService} now carries the native
+     * dependency gate as a constructor dependency. Without a mock here the
+     * service built by {@code @InjectMocks} could not answer the gate at all;
+     * the mock's void {@code requireGateSatisfied} does nothing, so every
+     * existing transition test keeps its exact behaviour. Nothing else in this
+     * class changes.
+     */
+    @Mock
+    private WorkItemDependencyService workItemDependencyService;
+
+    /**
+     * Added for WIKI4AI-251 MR2: {@code WorkItemService} now carries the window gate as a
+     * constructor dependency, for the same reason and in the same place as the dependency
+     * gate above. Without a mock here the service built by {@code @InjectMocks} holds a
+     * null and the claim tests fail on a NullPointerException instead of on the state
+     * machine they are about. The mock's void {@code requireWindowOpenForClaim} does
+     * nothing, so every existing claim test keeps its exact behaviour. The gate itself is
+     * asserted against a real database in {@code WorkItemClaimWindowGateIntegrationTest},
+     * where the arithmetic has real schedules to read; one test here asserts that a
+     * refusal from this collaborator reaches the caller without a claim being written.
+     */
+    @Mock
+    private WindowClosingService windowClosingService;
+
+    /**
+     * Added for WIKI4AI-141: {@code WorkItemService} now asks {@link EffectiveAdmin}
+     * whether the credential may carry the ADMIN role. A mock here would answer
+     * {@code false} to everything and silently switch these fixtures to
+     * never-admin semantics; the real helper with no SecurityContext reads every unit
+     * caller as a human session, so the ADMIN-role branches keep exactly the semantics
+     * these tests were written against.
+     */
+    @Spy
+    private EffectiveAdmin effectiveAdmin = new EffectiveAdmin(mock(UserRepository.class));
 
     @InjectMocks
     private WorkItemService workItemService;
@@ -169,7 +208,11 @@ class WorkItemServiceTest {
 
             assertThatThrownBy(() -> workItemService.createWorkItem(dto, OWNER))
                     .isInstanceOf(BadRequestException.class)
-                    .hasMessageContaining("projectId");
+                    .hasMessageContaining("projectId")
+                    // WIKI4AI-248, additive: the exception also carries the request key,
+                    // spelled the way the client spells it.
+                    .isInstanceOfSatisfying(BadRequestException.class,
+                            e -> assertThat(e.getFieldErrors()).containsOnlyKeys("projectId"));
         }
 
         @Test
@@ -182,7 +225,10 @@ class WorkItemServiceTest {
 
             assertThatThrownBy(() -> workItemService.createWorkItem(dto, OWNER))
                     .isInstanceOf(BadRequestException.class)
-                    .hasMessageContaining("title");
+                    .hasMessageContaining("title")
+                    // WIKI4AI-248, additive.
+                    .isInstanceOfSatisfying(BadRequestException.class,
+                            e -> assertThat(e.getFieldErrors()).containsOnlyKeys("title"));
         }
 
         @Test
@@ -768,6 +814,55 @@ class WorkItemServiceTest {
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("ready");
             verify(workItemRepository, never()).save(any(WorkItem.class));
+        }
+
+        /**
+         * WIKI4AI-251 MR2: the order of the claim, proven where the order lives.
+         *
+         * <p>The gate is only a gate if it runs <em>before</em> the atomic UPDATE. After
+         * it, a refused claim would still have taken the item for the length of the lease
+         * and the refusal would be a message stapled to a completed action. The
+         * integration class
+         * {@code WorkItemClaimWindowGateIntegrationTest} proves the arithmetic; this test
+         * proves the seam, and it is the only place the two halves of that sentence can be
+         * told apart — a mock that is never consulted and a mock that is consulted too
+         * late look identical in an end-to-end 409.
+         */
+        @Test
+        @DisplayName("a closing window refuses the claim before the claim UPDATE runs")
+        void claimRefusedByTheWindowGateWritesNothing() {
+            givenOwnerCaller();
+            given(workItemRepository.findById(1L))
+                    .willReturn(Optional.of(item(1L, WorkItem.STATUS_READY)));
+            given(projectRepository.findById(PROJECT_ID)).willReturn(Optional.of(publicProject()));
+            willThrow(new IllegalArgumentException(WindowClosingService.WINDOW_CLOSING_TOKEN
+                    + ": work item 1 cannot be claimed — the window 10 minutes from now"))
+                    .given(windowClosingService).requireWindowOpenForClaim(1L, AGENT_ACTOR_ID);
+
+            assertThatThrownBy(() -> workItemService.claimWorkItem(1L, OWNER))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageStartingWith(WindowClosingService.WINDOW_CLOSING_TOKEN);
+
+            verify(workItemRepository, never()).claim(anyLong(), anyLong(), any(), anyString());
+            verify(workItemRepository, never()).save(any(WorkItem.class));
+        }
+
+        @Test
+        @DisplayName("the gate is asked about this item and this actor, on the path that succeeds")
+        void successfulClaimAsksTheGateForTheCallerOnly() {
+            givenOwnerCaller();
+            given(projectRepository.findById(PROJECT_ID)).willReturn(Optional.of(publicProject()));
+            given(workItemRepository.findById(1L))
+                    .willReturn(Optional.of(item(1L, WorkItem.STATUS_READY)), Optional.of(claimedItem()));
+            given(workItemRepository.claim(eq(1L), eq(AGENT_ACTOR_ID), any(LocalDateTime.class), anyString()))
+                    .willReturn(1);
+            givenSaveEcho();
+
+            workItemService.claimWorkItem(1L, OWNER);
+
+            // The actor is the one the credential names, not the one on the item: a gate
+            // that read the item's stale assignee would judge somebody who is not asking.
+            verify(windowClosingService).requireWindowOpenForClaim(1L, AGENT_ACTOR_ID);
         }
 
         @Test

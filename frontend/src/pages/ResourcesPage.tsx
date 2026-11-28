@@ -15,9 +15,22 @@
  * exactly once. The page therefore disables the button the moment it has seen that
  * 204 and labels the row "release accepted" until the ledger refetch confirms it with
  * `releasedAt`. A second click is a no-op, never a red error.
+ *
+ * WIKI4AI-260 adds the schedule half of every card: the derived state and the next
+ * window flips (`GET /resources/{key}/schedule/next`), the admin-only editors (the
+ * recurring window via PUT availability, one-click exceptions via POST override, the
+ * edge actions via PUT actions), and the adapter's report history
+ * (`GET /resources/{key}/action-results`). Those live in their own panels —
+ * `ResourceSchedulePanel` / `ResourceActionsPanel` — fed by a second query so a
+ * failing schedule read can never blank the capacity ledger. Editors are shown only
+ * to ADMIN users because the backend answers 403 to everybody else; the read-only
+ * parts are shown to every signed-in user.
  */
 import { useTranslation } from 'react-i18next';
-import { useCapacityLedger, useReleaseReservationMutation } from '../hooks/useResources';
+import { useCapacityLedger, useReleaseReservationMutation, useResourceSchedules } from '../hooks/useResources';
+import { useAuth } from '../contexts/AuthContext';
+import ResourceSchedulePanel from '../components/ResourceSchedulePanel';
+import ResourceActionsPanel from '../components/ResourceActionsPanel';
 import {
   barStyle,
   formatApiDateTime,
@@ -45,6 +58,13 @@ export default function ResourcesPage() {
   const { t, i18n } = useTranslation();
   const { ledger, isLoading, isError } = useCapacityLedger();
   const release = useReleaseReservationMutation();
+  // WIKI4AI-260: the schedule editors are admin-only because the backend answers 403
+  // to every other caller — the UI hides what the server would refuse, and shows the
+  // read-only schedule to everyone signed in.
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'ADMIN';
+  const resourceKeys = ledger?.resources.map((resource) => resource.key) ?? [];
+  const schedules = useResourceSchedules(resourceKeys);
 
   const releaseError = release.error;
 
@@ -203,6 +223,28 @@ export default function ResourcesPage() {
                 <p className="resource-created">
                   {formatApiDateTime(resource.createdAt, i18n.language) ?? ''}
                 </p>
+
+                {schedules.data ? (
+                  <>
+                    <ResourceSchedulePanel
+                      resourceKey={resource.key}
+                      schedule={schedules.data.schedules[resource.key] ?? null}
+                      isAdmin={isAdmin}
+                      language={i18n.language}
+                    />
+                    <ResourceActionsPanel
+                      resourceKey={resource.key}
+                      actions={schedules.data.actions[resource.key] ?? null}
+                      results={schedules.data.results[resource.key] ?? null}
+                      isAdmin={isAdmin}
+                      language={i18n.language}
+                    />
+                  </>
+                ) : (
+                  <p className="resources-loading" data-testid={`schedule-loading-${resource.key}`}>
+                    {t('resources.scheduleLoading')}
+                  </p>
+                )}
               </li>
             );
           })}

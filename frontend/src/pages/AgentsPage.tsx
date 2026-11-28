@@ -38,6 +38,7 @@ import {
 } from '../hooks/useAgents';
 import { useActorMetrics } from '../hooks/useMetrics';
 import { roleOfActor, tokensOfActor, type TokenInfo } from '../services/agentsApi';
+import DeliveryLogPanel from '../components/DeliveryLogPanel';
 import { formatApiDateTime } from './coordinationModel';
 import './AgentsPage.css';
 
@@ -361,6 +362,10 @@ export default function AgentsPage() {
                     {t('agents.revokeAll')}
                   </button>
                 </div>
+
+                {/* WIKI4AI-225 MR3: the delivery log of this agent — read-only,
+                    lazy (one GET pair per open), never carrying a URL or secret. */}
+                <DeliveryLogPanel handle={actor.handle} />
               </li>
             );
           })}

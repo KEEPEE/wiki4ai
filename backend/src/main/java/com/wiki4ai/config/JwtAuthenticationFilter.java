@@ -209,6 +209,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         if (accessClaims.isEmpty()) {
+            // WIKI4AI-253: the one exception to the exp rule, and it is a database
+            // check rather than a relaxation. A signed ACCESS token with no exp claim
+            // authenticates ONLY when a live, unrevoked row in api_tokens vouches for
+            // this exact value — which is precisely the revocability WIKI4AI-197 was
+            // after. Anything else (no row, revoked row, expired row, bad signature,
+            // wrong type) is the same 401 with the same fixed body as before.
+            if (authenticateRegisteredTokenWithoutExpiry(token, request, response, filterChain)) {
+                return;
+            }
             SecurityContextHolder.clearContext();
             writeUnauthorized(response, "Invalid or expired JWT token");
             return;
@@ -235,6 +244,78 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         // Continue the filter chain
         filterChain.doFilter(request, response);
+    }
+
+    /**
+     * The WIKI4AI-253 transition gate for a named API token with no {@code exp}.
+     * <p>
+     * Returns true when it authenticated the request and ran the chain, false when the
+     * token must not authenticate — the caller then writes the ordinary 401, so this
+     * method never invents a second error shape and never leaks which of the reasons
+     * applied.
+     * <p>
+     * Three conditions, all of them required:
+     * <ol>
+     *   <li>the signature is valid and the token is a well-formed {@code ACCESS} token
+     *       with a usable {@code sub} — {@link JwtUtil#parseAccessTokenAllowingMissingExpiry},
+     *       which differs from the strict parse in exactly one rule;</li>
+     *   <li>it really has no {@code exp}: a token that carries one was already answered
+     *       by the strict parse, so reaching here with an expiry means that parse
+     *       rejected it for a reason this gate must not second-guess;</li>
+     *   <li>a live row in {@code api_tokens} carries this exact value
+     *       ({@link ApiTokenService#findRegisteredLegacyToken}) — the row is what makes
+     *       the credential revocable, and revocation is the whole justification for
+     *       letting it through.</li>
+     * </ol>
+     * Authorities are {@code ROLE_USER} only, identical to the rest of the legacy
+     * branch: this gate changes who gets in, not what an accepted legacy token can do.
+     * A database failure is a false (a 401), never a 500 — a filter must not turn an
+     * infrastructure problem into an internal error for an unauthenticated caller.
+     */
+    private boolean authenticateRegisteredTokenWithoutExpiry(String token, HttpServletRequest request,
+                                                             HttpServletResponse response, FilterChain filterChain)
+            throws ServletException, IOException {
+
+        if (apiTokenService == null) {
+            // Hand-built filter without the token service: nothing can vouch for the
+            // token, so it is rejected rather than trusted.
+            return false;
+        }
+
+        Claims claims;
+        try {
+            claims = jwtUtil.parseAccessTokenAllowingMissingExpiry(token).orElse(null);
+        } catch (Exception unexpected) {
+            return false;
+        }
+        if (claims == null || claims.getExpiration() != null) {
+            return false;
+        }
+
+        String username = claims.getSubject();
+        Optional<ApiTokenService.LegacyTokenRegistration> registration;
+        try {
+            registration = apiTokenService.findRegisteredLegacyToken(token, username);
+        } catch (Exception lookupFailed) {
+            return false;
+        }
+        if (registration.isEmpty()) {
+            return false;
+        }
+
+        List<SimpleGrantedAuthority> authorities = Collections.singletonList(
+                new SimpleGrantedAuthority("ROLE_USER"));
+
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(username, null, authorities);
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+
+        // The token is accepted, so say out loud which named token this is and that it
+        // still needs rotating. Names only — never the value, a hash or a signature.
+        logRegisteredTokenWithoutExpiry(registration.get().name(), username);
+
+        filterChain.doFilter(request, response);
+        return true;
     }
 
     /**
@@ -295,46 +376,96 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             String key = deprecationDeduplicationKey(prefix, account);
             long now = System.currentTimeMillis();
 
-            // compute() makes the check-and-stamp atomic per key, so two concurrent
-            // requests carrying the same token cannot both write a warning. Same
-            // pattern as TokenRateLimiter.tryAcquire.
-            boolean[] warnNow = new boolean[1];
-            DEPRECATION_LOGGED.compute(key, (ignored, lastWarnedAt) -> {
-                if (lastWarnedAt != null && now - lastWarnedAt < DEPRECATION_LOG_WINDOW_MILLIS) {
-                    return lastWarnedAt;  // already warned for this account inside the window
-                }
-                warnNow[0] = true;
-                return now;
-            });
-
-            if (!warnNow[0]) {
+            if (!shouldWarnNow(key)) {
                 return;
             }
 
             log.warn("Legacy API token {} used by account {} is not revocable; "
                             + "rotate it to a w4a_ token.", prefix, account);
 
-            // Bounded memory: first drop the keys whose window has passed, and only if
-            // the map is still at its ceiling — an abnormal number of distinct legacy
-            // tokens in one window — start the window over. The cost is that some
-            // tokens warn again; the guarantee is that this map never grows without
-            // limit and no scheduler is needed to maintain it.
-            if (DEPRECATION_LOGGED.size() > DEPRECATION_LOG_MAX_KEYS) {
-                long cutoff = now - DEPRECATION_LOG_WINDOW_MILLIS;
-                DEPRECATION_LOGGED.entrySet().removeIf(entry -> entry.getValue() <= cutoff);
-
-                if (DEPRECATION_LOGGED.size() > DEPRECATION_LOG_MAX_KEYS) {
-                    log.warn("Deprecation warnings tracked {} distinct legacy tokens; "
-                                    + "restarting the deduplication window.",
-                            DEPRECATION_LOGGED.size());
-                    DEPRECATION_LOGGED.clear();
-                    DEPRECATION_LOGGED.put(key, now);
-                }
-            }
+            maintainDeprecationLogBudget(key, now);
         } catch (Exception unexpected) {
             // Deliberately swallowed. The call sits inside the legacy branch's own
             // try/catch, whose only other outcome is a 401 — a logging failure must
             // not become an authentication failure.
+        }
+    }
+
+    /**
+     * Warn that a named API token with no {@code exp} was accepted because a live
+     * {@code api_tokens} row vouches for it (WIKI4AI-253).
+     * <p>
+     * What the line names is the token's NAME — the label its owner gave it when it
+     * was minted — plus the account. That is the information the migration needs and
+     * none of it is secret material. The token value, its hash and its signature are
+     * never part of the message, and neither is anything derived from them: unlike the
+     * WIKI4AI-138 warning, this one does not even show a display prefix, because the
+     * row already identifies the token unambiguously.
+     * <p>
+     * Deduplicated on {@code name + account} in the same bounded map as the 138
+     * warning, under a key namespace that cannot collide with it.
+     */
+    private static void logRegisteredTokenWithoutExpiry(String tokenName, String account) {
+        try {
+            String name = deprecationAccountLabel(tokenName);
+            String labelledAccount = deprecationAccountLabel(account);
+            String key = registeredTokenDeduplicationKey(name, labelledAccount);
+            long now = System.currentTimeMillis();
+
+            if (!shouldWarnNow(key)) {
+                return;
+            }
+
+            log.warn("Registered legacy API token '{}' of account {} has no expiry and is accepted only "
+                            + "because api_tokens carries it and it is not revoked; exchange it for a "
+                            + "w4a_ token (POST /api/v1/tokens/exchange).", name, labelledAccount);
+
+            maintainDeprecationLogBudget(key, now);
+        } catch (Exception unexpected) {
+            // Same rule as every other diagnostic on this path: a logging failure must
+            // never become an authentication failure.
+        }
+    }
+
+    /**
+     * Check-and-stamp the deduplication window for one key. {@code compute()} makes it
+     * atomic per key, so two concurrent requests carrying the same token cannot both
+     * write a warning. Same pattern as {@code TokenRateLimiter.tryAcquire}.
+     *
+     * @return true when this call is the one that should write the warning
+     */
+    private static boolean shouldWarnNow(String key) {
+        long now = System.currentTimeMillis();
+        boolean[] warnNow = new boolean[1];
+        DEPRECATION_LOGGED.compute(key, (ignored, lastWarnedAt) -> {
+            if (lastWarnedAt != null && now - lastWarnedAt < DEPRECATION_LOG_WINDOW_MILLIS) {
+                return lastWarnedAt;  // already warned for this key inside the window
+            }
+            warnNow[0] = true;
+            return now;
+        });
+        return warnNow[0];
+    }
+
+    /**
+     * Bounded memory: first drop the keys whose window has passed, and only if the map
+     * is still at its ceiling — an abnormal number of distinct legacy tokens in one
+     * window — start the window over. The cost is that some tokens warn again; the
+     * guarantee is that this map never grows without limit and no scheduler is needed
+     * to maintain it.
+     */
+    private static void maintainDeprecationLogBudget(String key, long now) {
+        if (DEPRECATION_LOGGED.size() > DEPRECATION_LOG_MAX_KEYS) {
+            long cutoff = now - DEPRECATION_LOG_WINDOW_MILLIS;
+            DEPRECATION_LOGGED.entrySet().removeIf(entry -> entry.getValue() <= cutoff);
+
+            if (DEPRECATION_LOGGED.size() > DEPRECATION_LOG_MAX_KEYS) {
+                log.warn("Deprecation warnings tracked {} distinct legacy tokens; "
+                                + "restarting the deduplication window.",
+                        DEPRECATION_LOGGED.size());
+                DEPRECATION_LOGGED.clear();
+                DEPRECATION_LOGGED.put(key, now);
+            }
         }
     }
 
@@ -383,6 +514,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
      */
     private static String deprecationDeduplicationKey(String prefix, String account) {
         return prefix + "|" + account;
+    }
+
+    /**
+     * The WIKI4AI-253 key: a fixed namespace plus the token's name and account. The
+     * namespace matters — without it a token whose name happened to equal another
+     * token's display prefix would share a window with it and one of the two warnings
+     * would silence the other. Neither half of this key is a credential.
+     */
+    private static String registeredTokenDeduplicationKey(String tokenName, String account) {
+        return "registered|" + tokenName + "|" + account;
     }
 
     /**

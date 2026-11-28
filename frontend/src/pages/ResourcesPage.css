@@ -47,9 +47,9 @@
 
 .resources-error {
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(255, 71, 87, 0.35);
+  border: 1px solid var(--color-error-border);
   border-radius: 8px;
-  background: rgba(255, 71, 87, 0.08);
+  background: var(--color-error-bg);
   color: var(--color-error-text);
   font-size: 0.85rem;
 }
@@ -101,7 +101,7 @@
 
 .resource-disabled {
   padding: 0.15rem 0.5rem;
-  border: 1px solid rgba(255, 200, 0, 0.35);
+  border: 1px solid var(--color-warning-border);
   border-radius: 999px;
   font-size: 0.72rem;
   text-transform: uppercase;
@@ -162,4 +162,184 @@
   margin: 0.6rem 0 0;
   color: var(--text-muted);
   font-size: 0.8rem;
+}
+
+/* ── WIKI4AI-260: schedule + actions panels ────────────────────────────────
+ * The state badge and the result status carry the API's vocabulary, so their
+ * colors are per VALUE (state-available, status-ok, …), never per row: the
+ * page renders what the calculator computed, and the color only makes the
+ * already-shown word quicker to scan. */
+
+.resource-schedule,
+.resource-actions {
+  margin-top: 0.9rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--glass-border);
+}
+
+.resource-panel-heading {
+  margin: 0.7rem 0 0.4rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.resource-schedule-state {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.resource-state-badge {
+  display: inline-block;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-strong);
+  font-size: 0.8rem;
+}
+
+.resource-state-badge.state-available {
+  color: var(--color-success-text);
+  border-color: var(--color-success-border);
+  background: var(--color-success-bg);
+}
+
+.resource-state-badge.state-scheduled_off {
+  color: var(--color-info-text);
+  border-color: var(--color-info-border);
+  background: var(--color-info-bg);
+}
+
+.resource-state-badge.state-override_on,
+.resource-state-badge.state-override_off {
+  color: var(--color-warning-text);
+  border-color: var(--color-warning-border);
+  background: var(--color-warning-bg);
+}
+
+.resource-schedule-reason {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.resource-transitions {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.resource-transition {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+}
+
+.resource-transition-kind {
+  min-width: 5.2rem;
+  font-weight: 600;
+}
+
+.resource-transition-kind.kind-open {
+  color: var(--color-success-text);
+}
+
+.resource-transition-kind.kind-close {
+  color: var(--color-info-text);
+}
+
+.resource-transition-source {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  padding: 0 0.4rem;
+}
+
+.resource-transitions-empty,
+.resource-results-empty,
+.resource-actions-readonly {
+  margin: 0.5rem 0 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.resource-active-override {
+  margin: 0.5rem 0 0;
+  font-size: 0.8rem;
+  color: var(--color-warning-text);
+}
+
+.resource-window-fields,
+.resource-override-fields,
+.resource-action-edge {
+  display: flex;
+  align-items: end;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+
+.resource-window-fields label,
+.resource-override-fields label,
+.resource-action-edge label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.resource-window-fields input,
+.resource-override-fields input,
+.resource-override-fields select,
+.resource-action-edge input,
+.resource-action-edge select {
+  padding: 0.3rem 0.45rem;
+  border-radius: 6px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-strong);
+  color: inherit;
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.resource-action-edge-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  min-width: 9rem;
+}
+
+.resource-actions-hint {
+  margin: 0.2rem 0 0.5rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.resource-results-table {
+  margin-top: 0.3rem;
+}
+
+.result-status {
+  font-size: 0.78rem;
+}
+
+.result-status.status-ok {
+  color: var(--color-success-text);
+}
+
+.result-status.status-failed {
+  color: var(--color-error-text);
+}
+
+.result-status.status-skipped_allowlist,
+.result-status.status-skipped_duplicate {
+  color: var(--color-warning-text);
 }

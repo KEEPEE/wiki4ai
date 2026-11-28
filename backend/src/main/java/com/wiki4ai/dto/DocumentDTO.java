@@ -9,6 +9,10 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.util.List;
+import com.wiki4ai.util.Times;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+
 
 /**
  * Data Transfer Object for Document entity.
@@ -99,4 +103,29 @@ public class DocumentDTO {
     @Schema(description = "Relevance score from hybrid search (Reciprocal Rank Fusion over text + vector "
             + "rankings; higher is better). Only present on /search results; omitted otherwise.")
     private Double score;
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code createdAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @Schema(accessMode = Schema.AccessMode.READ_ONLY, description = "createdAt ako ISO 8601 s 'Z' (UTC), WIKI4AI-221")
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getCreatedAtUtc() {
+        return Times.utc(this.createdAt);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code updatedAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @Schema(accessMode = Schema.AccessMode.READ_ONLY, description = "updatedAt ako ISO 8601 s 'Z' (UTC), WIKI4AI-221")
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getUpdatedAtUtc() {
+        return Times.utc(this.updatedAt);
+    }
+
 }

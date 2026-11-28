@@ -22,7 +22,7 @@
  * SECURITY (WIKI4AI-177): the lease is rendered as `leaseExpiresAt` only. The claim
  * secret is dropped in boardApi and is not a field of the DTO this page receives.
  */
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -33,6 +33,7 @@ import {
 } from '../services/boardApi';
 import {
   useActors,
+  useDecideApproval,
   useItemReservations,
   useResources,
   useWorkItem,
@@ -132,9 +133,17 @@ function CommentItem({ comment, lang }: { comment: WorkItemCommentDTO; lang: str
   const { t } = useTranslation();
   const payload = comment.payload ?? null;
   const entries = payload ? Object.entries(payload) : [];
+  // WIKI4AI-217: a retracted comment stays in the audit and in this list, shown
+  // struck-through with its reason. The text is never rewritten or hidden.
+  const retracted = comment.retracted === true;
 
   return (
-    <li className="wi-comment" data-testid={`wi-comment-${comment.id}`} data-kind={comment.kind}>
+    <li
+      className={`wi-comment${retracted ? ' wi-comment-retracted' : ''}`}
+      data-testid={`wi-comment-${comment.id}`}
+      data-kind={comment.kind}
+      data-retracted={retracted ? 'true' : undefined}
+    >
       <div className="wi-comment-head">
         <span className={`board-kind-badge board-kind-${comment.kind}`}>
           {t(`workItem.kind.${comment.kind}`, { defaultValue: comment.kind })}
@@ -142,6 +151,12 @@ function CommentItem({ comment, lang }: { comment: WorkItemCommentDTO; lang: str
         <span className="wi-comment-time">{formatDateTime(comment.createdAt, lang)}</span>
       </div>
       <p className="wi-comment-body">{comment.body}</p>
+      {retracted && (
+        <p className="wi-comment-retraction" data-testid={`wi-comment-retraction-${comment.id}`}>
+          {t('workItem.retractedBadge', { defaultValue: 'Retracted' })}
+          {comment.retractionReason ? ` — ${comment.retractionReason}` : ''}
+        </p>
+      )}
       {entries.length > 0 && (
         <ul className="wi-comment-payload">
           {entries.map(([key, value]) => (
@@ -203,6 +218,126 @@ function HandoffCard({ comment, lang }: { comment: WorkItemCommentDTO; lang: str
   );
 }
 
+// ── Approval requests (WIKI4AI-240) ──────────────────────────────────────────
+
+/**
+ * The approval card: a structured request for a change on the host machine, with
+ * the card's six fields rendered by name — host, command, reason, risk, rollback,
+ * verification (plus `patch` when the request carries one) — and the Schváliť /
+ * Zamietnuť buttons while the request is pending.
+ *
+ * The buttons POST the decision; they do not flip local state. After a successful
+ * decision the comments query refetches and the card re-renders as approved/denied
+ * with the decision's reason — the audit ("kto a kedy schválil") is the decision
+ * comment the backend appended, visible in the comments and in the decision
+ * register. A 403 (the caller is an agent, or the request's author) is shown as an
+ * error, never swallowed.
+ */
+function ApprovalCard({ comment, lang }: { comment: WorkItemCommentDTO; lang: string }) {
+  const { t } = useTranslation();
+  const mutation = useDecideApproval(comment.workItemId);
+  const [reason, setReason] = useState('');
+  const status = comment.approvalStatus ?? 'pending';
+  const payload = comment.payload ?? {};
+
+  const textOf = (key: string): string | null => {
+    const value = payload[key];
+    return typeof value === 'string' && value.trim() !== '' ? value : null;
+  };
+  const fields: Array<[string, string]> = [
+    ['host', t('workItem.approvalFieldHost')],
+    ['command', t('workItem.approvalFieldCommand')],
+    ['patch', t('workItem.approvalFieldPatch')],
+    ['reason', t('workItem.approvalFieldReason')],
+    ['risk', t('workItem.approvalFieldRisk')],
+    ['rollback', t('workItem.approvalFieldRollback')],
+    ['verification', t('workItem.approvalFieldVerification')],
+  ];
+
+  const decide = (decision: 'approve' | 'deny') => {
+    mutation.mutate({ requestId: comment.id, decision, reason: reason.trim() });
+  };
+
+  return (
+    <article
+      className={`wi-approval wi-approval-${status}`}
+      data-testid={`wi-approval-${comment.id}`}
+      data-status={status}
+    >
+      <header className="wi-approval-head">
+        <span className="board-kind-badge board-kind-approval_request">
+          {t('workItem.kind.approval_request')}
+        </span>
+        <span className="wi-approval-time">{formatDateTime(comment.createdAt, lang)}</span>
+        <span className={`wi-approval-status wi-approval-status-${status}`}
+              data-testid={`wi-approval-status-${comment.id}`}>
+          {t(`workItem.approvalStatus${status === 'pending' ? 'Pending' : status === 'approved' ? 'Approved' : 'Denied'}`)}
+        </span>
+      </header>
+
+      <p className="wi-approval-body">{comment.body}</p>
+
+      <dl className="wi-approval-grid">
+        {fields.map(([key, label]) => {
+          const value = textOf(key);
+          if (value === null) return null;
+          return (
+            <div key={key} className="wi-approval-row" data-testid={`wi-approval-${comment.id}-${key}`}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          );
+        })}
+      </dl>
+
+      {status !== 'pending' && comment.decisionReason && (
+        <p className="wi-approval-decision" data-testid={`wi-approval-decision-${comment.id}`}>
+          {t('workItem.approvalDecisionReason', { reason: comment.decisionReason })}
+        </p>
+      )}
+
+      {status === 'pending' && (
+        <div className="wi-approval-actions" data-testid={`wi-approval-actions-${comment.id}`}>
+          <input
+            className="wi-approval-reason"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder={t('workItem.approvalReasonPlaceholder')}
+            aria-label={t('workItem.approvalReasonPlaceholder')}
+            data-testid={`wi-approval-reason-${comment.id}`}
+          />
+          <button
+            type="button"
+            className="wi-approval-approve"
+            data-testid={`wi-approval-approve-${comment.id}`}
+            disabled={reason.trim() === '' || mutation.isPending}
+            onClick={() => decide('approve')}
+          >
+            {t('workItem.approvalApprove')}
+          </button>
+          <button
+            type="button"
+            className="wi-approval-deny"
+            data-testid={`wi-approval-deny-${comment.id}`}
+            disabled={reason.trim() === '' || mutation.isPending}
+            onClick={() => decide('deny')}
+          >
+            {t('workItem.approvalDeny')}
+          </button>
+        </div>
+      )}
+
+      {mutation.isError && (
+        <p className="wi-approval-error" data-testid={`wi-approval-error-${comment.id}`}>
+          {t('workItem.approvalError', {
+            message: mutation.error instanceof Error ? mutation.error.message : '',
+          })}
+        </p>
+      )}
+    </article>
+  );
+}
+
 // ── Reservations ─────────────────────────────────────────────────────────────
 
 function ReservationRow({ reservation, lang }: { reservation: ReservationDTO; lang: string }) {
@@ -253,6 +388,10 @@ export default function WorkItemDetailPage() {
   );
   const handoffs = useMemo(
     () => comments.filter((c) => c.kind === 'handoff'),
+    [comments],
+  );
+  const approvals = useMemo(
+    () => comments.filter((c) => c.kind === 'approval_request'),
     [comments],
   );
   const waiting = useMemo(
@@ -403,6 +542,15 @@ export default function WorkItemDetailPage() {
           <h2 className="wi-section-title">{t('workItem.handoffTitle')}</h2>
           {handoffs.map((comment) => (
             <HandoffCard key={comment.id} comment={comment} lang={i18n.language} />
+          ))}
+        </section>
+      )}
+
+      {approvals.length > 0 && (
+        <section className="wi-section" data-testid="wi-approvals">
+          <h2 className="wi-section-title">{t('workItem.approvalTitle')}</h2>
+          {approvals.map((comment) => (
+            <ApprovalCard key={comment.id} comment={comment} lang={i18n.language} />
           ))}
         </section>
       )}

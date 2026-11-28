@@ -66,9 +66,9 @@
 
 .metrics-error {
   padding: 0.6rem 0.8rem;
-  border: 1px solid rgba(255, 71, 87, 0.35);
+  border: 1px solid var(--color-error-border);
   border-radius: 8px;
-  background: rgba(255, 71, 87, 0.08);
+  background: var(--color-error-bg);
   color: var(--color-error-text);
   font-size: 0.85rem;
 }
@@ -208,7 +208,7 @@
 }
 
 .metrics-actor-lease {
-  border-color: rgba(255, 71, 87, 0.35);
+  border-color: var(--color-error-border);
   color: var(--color-error-text);
 }
 

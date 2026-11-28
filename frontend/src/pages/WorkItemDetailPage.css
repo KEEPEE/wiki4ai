@@ -209,8 +209,8 @@
 }
 
 .wi-event-claimed {
-  background: rgba(157, 78, 221, 0.12);
-  border-color: rgba(157, 78, 221, 0.4);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   color: var(--accent);
 }
 
@@ -308,6 +308,131 @@
   font-size: 0.78rem;
 }
 
+/* ── Approval requests (WIKI4AI-240) ─────────────────────── */
+
+.wi-approval {
+  border: 1px solid var(--color-info-border);
+  background: var(--surface-raised);
+  border-radius: 10px;
+  padding: 0.8rem;
+  margin-bottom: 0.75rem;
+}
+
+.wi-approval-approved {
+  border-color: var(--color-success-border, var(--color-info-border));
+}
+
+.wi-approval-denied {
+  border-color: var(--color-error-border, var(--color-info-border));
+}
+
+.wi-approval-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+.wi-approval-time {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.wi-approval-status {
+  margin-left: auto;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.wi-approval-status-pending { color: var(--color-warning-text); }
+.wi-approval-status-approved { color: var(--color-success-text, var(--color-info-text, inherit)); }
+.wi-approval-status-denied { color: var(--color-error-text); }
+
+.wi-approval-body {
+  margin: 0 0 0.6rem;
+}
+
+.wi-approval-grid {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.wi-approval-row {
+  display: grid;
+  grid-template-columns: 130px 1fr;
+  gap: 0.6rem;
+}
+
+.wi-approval-row dt {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.wi-approval-row dd {
+  margin: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wi-approval-decision {
+  margin: 0.6rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.wi-approval-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+  align-items: center;
+}
+
+.wi-approval-reason {
+  flex: 1;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border-input);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: inherit;
+}
+
+.wi-approval-approve,
+.wi-approval-deny {
+  padding: 0.4rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wi-approval-approve {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+
+.wi-approval-deny {
+  background: var(--color-error-bg);
+  color: var(--color-error-text);
+}
+
+.wi-approval-approve:disabled,
+.wi-approval-deny:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.wi-approval-error {
+  margin: 0.6rem 0 0;
+  color: var(--color-error-text);
+  font-size: 0.78rem;
+}
+
 /* ── Comments ───────────────────────────────────────────── */
 
 .wi-comment-groups {
@@ -362,6 +487,22 @@
   margin: 0;
   font-size: 0.86rem;
   color: var(--text-secondary);
+}
+
+/*
+ * WIKI4AI-217: a retracted comment stays in the audit and in the list — shown
+ * struck-through, with the reason next to it. The text is never rewritten or hidden.
+ */
+.wi-comment-retracted .wi-comment-body {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.wi-comment-retraction {
+  margin: 0.35rem 0 0;
+  font-size: 0.78rem;
+  font-style: italic;
+  color: var(--text-muted);
 }
 
 .wi-comment-payload {
@@ -474,8 +615,8 @@
 }
 
 .board-kind-decision {
-  background: rgba(157, 78, 221, 0.12);
-  border-color: rgba(157, 78, 221, 0.4);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   color: var(--accent);
 }
 
@@ -489,7 +630,7 @@
 
 .presence-active {
   background: var(--success);
-  box-shadow: 0 0 6px rgba(52, 211, 153, 0.6);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--success) 60%, transparent);
 }
 
 .presence-paused {

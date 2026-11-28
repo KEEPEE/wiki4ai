@@ -26,7 +26,7 @@
  * secret.
  */
 
-import { apiGet, apiPost } from './apiClient';
+import { apiGet, apiPost, apiPut } from './apiClient';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
 
@@ -46,7 +46,7 @@ export const WORK_ITEM_STATUSES = [
 
 export type WorkItemStatus = (typeof WORK_ITEM_STATUSES)[number];
 
-/** `work_item_comments.kind` — the six kinds (WIKI4AI-148). */
+/** `work_item_comments.kind` — the kinds (WIKI4AI-148; WIKI4AI-240 added 'approval_request'). */
 export const COMMENT_KINDS = [
   'status',
   'blocker',
@@ -54,6 +54,7 @@ export const COMMENT_KINDS = [
   'handoff',
   'note',
   'decision',
+  'approval_request',
 ] as const;
 
 export type WorkItemCommentKind = (typeof COMMENT_KINDS)[number];
@@ -128,6 +129,28 @@ export interface WorkItemCommentDTO {
   /** Structured details of the kind; null for a comment that carries no payload. */
   payload: Record<string, unknown> | null;
   createdAt: string | null;
+  /**
+   * WIKI4AI-217: true when the comment was retracted (withdrawn by its author or an
+   * admin). Absent on every comment that was never retracted — the backend adds the
+   * field only to retracted ones. The comment stays in the list and in the audit;
+   * it is only dropped from actors' inbox streams.
+   */
+  retracted?: boolean;
+  /** WIKI4AI-217: id of the append-only retraction comment that withdrew this one. */
+  retractedBy?: number;
+  /** WIKI4AI-217: why the comment was withdrawn, from the retraction's payload. */
+  retractionReason?: string | null;
+  /**
+   * WIKI4AI-240: derived status of an `approval_request` comment — 'pending' while
+   * nobody decided, 'approved' or 'denied' after the Approve/Deny decision. Present
+   * only on approval_request comments; other kinds never carry it (NON_NULL on the
+   * backend, D-85).
+   */
+  approvalStatus?: 'pending' | 'approved' | 'denied';
+  /** WIKI4AI-240: id of the decision comment that answered this request. */
+  decisionCommentId?: number;
+  /** WIKI4AI-240: the decision's reason (its payload 'why'). */
+  decisionReason?: string | null;
 }
 
 /** One actor (GET /actors). Only the fields the board needs are declared. */
@@ -344,4 +367,221 @@ export async function listReservations(key: string): Promise<ReservationDTO[]> {
  */
 export function releaseReservation(id: number): Promise<void> {
   return apiPost<void>(`${API_BASE_URL}/reservations/${id}/release`);
+}
+
+/**
+ * WIKI4AI-240: `POST /api/v1/work-items/{id}/approvals/{requestId}/decision` —
+ * the Schváliť/Zamietnuť decision on an `approval_request` comment.
+ *
+ * POST and not PUT: the request comment is immutable (WIKI4AI-148) and the decision
+ * is a new append-only `decision` comment keyed to it. Only a human actor can decide
+ * and never the request's author — the backend answers 403 to everybody else, and a
+ * repeated decision is idempotent (200, no second audit row). The response is the
+ * request's DTO annotated with `approvalStatus`, `decisionCommentId`, `decisionReason`.
+ */
+export function decideApproval(
+  workItemId: number,
+  requestId: number,
+  decision: 'approve' | 'deny',
+  reason: string,
+): Promise<WorkItemCommentDTO> {
+  return apiPost<WorkItemCommentDTO>(
+    `${API_BASE_URL}/work-items/${workItemId}/approvals/${requestId}/decision`,
+    { decision, reason },
+  );
+}
+
+// ── Resource schedule: availability, overrides, actions, results (WIKI4AI-260) ──
+//
+// Every type here mirrors one backend DTO of WIKI4AI-251 (MR1/MR2/part E) 1:1 — the
+// endpoints already exist and are live-verified; this card only renders them. The
+// vocabulary is the backend's, not the UI's: `state` is one of available /
+// scheduled_off / override_on / override_off (ResourceScheduleCalculator), a
+// transition `kind` is open / close with source schedule / override, an action `kind`
+// is wol / command / webhook, and an action-result `status` is ok / failed /
+// skipped_allowlist / skipped_duplicate. The UI renders these values and never
+// invents or maps its own.
+
+/** Recurring window of one resource (GET /resources/{key}/availability). */
+export interface ResourceAvailabilityDTO {
+  resourceId: number;
+  resourceKey: string;
+  /** false = no window set, the resource is available nonstop — not an error. */
+  configured: boolean;
+  days: string | null;
+  from: string | null;
+  to: string | null;
+  tz: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+/** One temporary exception (POST /resources/{key}/override, GET schedule.activeOverride). */
+export interface ResourceOverrideDTO {
+  id: number;
+  resourceId: number;
+  resourceKey: string;
+  fromAt: string | null;
+  toAt: string | null;
+  /** 'on' (available in the window) or 'off' (not available, maintenance). */
+  mode: string;
+  /** open / closed — a status of the row; it never decides, `mode` does. */
+  status: string;
+  note: string | null;
+  active: boolean | null;
+  createdAt: string | null;
+}
+
+/** One computed flip of the window (schedule/next). `atLocal` is the wall-clock
+ *  rendering in the resource's zone — the value an owner reads. */
+export interface ResourceTransitionDTO {
+  at: string;
+  /** 'open' (window opens) or 'close' (window closes). */
+  kind: string;
+  /** 'schedule' (recurring window) or 'override' (an exception produced this flip). */
+  source: string;
+  atLocal: string | null;
+  note: string | null;
+}
+
+/** Derived state + computed future (GET /resources/{key}/schedule/next). */
+export interface ResourceScheduleDTO {
+  resourceKey: string;
+  configured: boolean;
+  days: string | null;
+  from: string | null;
+  to: string | null;
+  tz: string | null;
+  at: string | null;
+  /** available | scheduled_off | override_on | override_off. */
+  state: string;
+  inWindow: boolean | null;
+  scheduledOff: boolean | null;
+  reason: string | null;
+  activeOverride: ResourceOverrideDTO | null;
+  transitions: ResourceTransitionDTO[];
+}
+
+/** One declared edge action (GET/PUT /resources/{key}/actions). */
+export interface ResourceActionDTO {
+  id: number;
+  resourceId: number;
+  resourceKey: string;
+  /** 'on_start' (window opens) or 'on_stop' (window closes). */
+  direction: string;
+  /** 'wol' | 'command' | 'webhook'. */
+  kind: string;
+  /** wol → {mac}, command → {host, cmd}, webhook → {url}. */
+  payload: Record<string, unknown> | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+/** Both edges of one resource at once. */
+export interface ResourceActionsDTO {
+  resourceId: number;
+  resourceKey: string;
+  onStart: ResourceActionDTO | null;
+  onStop: ResourceActionDTO | null;
+}
+
+/** What an adapter reported it did with one boundary (GET /resources/{key}/action-results). */
+export interface ResourceActionResultDTO {
+  id: number;
+  resourceId: number;
+  resourceKey: string;
+  /** 'on_start' | 'on_stop' — which edge this report answers. */
+  action: string;
+  kind: string;
+  /** The BOUNDARY, not the send time — the identity the adapter dedups on. */
+  at: string;
+  /** ok | failed | skipped_allowlist | skipped_duplicate. */
+  status: string;
+  detail: string | null;
+  adapter: string | null;
+  createdAt: string | null;
+}
+
+/** PUT body edge: null removes that edge (PUT replaces both, it is not a patch). */
+export interface ResourceActionRequest {
+  kind: string;
+  payload: Record<string, unknown>;
+}
+
+/** GET /api/v1/resources/{key}/availability — 200 with configured=false when unset. */
+export function getAvailability(key: string): Promise<ResourceAvailabilityDTO> {
+  return apiGet<ResourceAvailabilityDTO>(
+    `${API_BASE_URL}/resources/${encodeURIComponent(key)}/availability`,
+  );
+}
+
+/**
+ * PUT /api/v1/resources/{key}/availability — whole replacement of the window.
+ * days 'Mon-Fri' / 'Mon,Wed,Fri' / 'Fri-Mon'; from/to HH:mm in the zone `tz`;
+ * to earlier than from = the window crosses midnight. Admin-only write; the backend
+ * answers 400 naming the field, and the UI shows that message rather than guessing.
+ */
+export function setAvailability(
+  key: string,
+  body: { days: string; from: string; to: string; tz?: string },
+): Promise<ResourceAvailabilityDTO> {
+  return apiPut<ResourceAvailabilityDTO>(
+    `${API_BASE_URL}/resources/${encodeURIComponent(key)}/availability`,
+    body,
+  );
+}
+
+/**
+ * POST /api/v1/resources/{key}/override — one absolute window that expires on its own.
+ * `mode` is required with no default ('on' / 'off'). A naive date-time (no offset) is
+ * read by the backend as wall clock in the resource's zone — which is exactly what an
+ * owner types ("zajtra zapni o 6:00"), so the form sends naive local strings.
+ */
+export function addOverride(
+  key: string,
+  body: { mode: string; to: string; from?: string; note?: string },
+): Promise<ResourceOverrideDTO> {
+  return apiPost<ResourceOverrideDTO>(
+    `${API_BASE_URL}/resources/${encodeURIComponent(key)}/override`,
+    body,
+  );
+}
+
+/** GET /api/v1/resources/{key}/schedule/next — derived state + next flips. */
+export function getSchedule(key: string, transitions = 7): Promise<ResourceScheduleDTO> {
+  return apiGet<ResourceScheduleDTO>(
+    `${API_BASE_URL}/resources/${encodeURIComponent(key)}/schedule/next?transitions=${transitions}`,
+  );
+}
+
+/** GET /api/v1/resources/{key}/actions — both edges, each null when undeclared. */
+export function getActions(key: string): Promise<ResourceActionsDTO> {
+  return apiGet<ResourceActionsDTO>(`${API_BASE_URL}/resources/${encodeURIComponent(key)}/actions`);
+}
+
+/**
+ * PUT /api/v1/resources/{key}/actions — replaces BOTH edges at once; a direction the
+ * body omits is REMOVED, never left alone. The UI therefore always sends both keys,
+ * with null saying "no action on this edge". Wiki only publishes the command; the
+ * adapter on the host runs only what its own allowlist names there.
+ */
+export function setActions(
+  key: string,
+  body: { onStart: ResourceActionRequest | null; onStop: ResourceActionRequest | null },
+): Promise<ResourceActionsDTO> {
+  return apiPut<ResourceActionsDTO>(
+    `${API_BASE_URL}/resources/${encodeURIComponent(key)}/actions`,
+    body,
+  );
+}
+
+/** GET /api/v1/resources/{key}/action-results — newest first, limit 1..100 (default 20). */
+export async function listActionResults(
+  key: string,
+  limit = 20,
+): Promise<ResourceActionResultDTO[]> {
+  const body = await apiGet<unknown>(
+    `${API_BASE_URL}/resources/${encodeURIComponent(key)}/action-results?limit=${limit}`,
+  );
+  return unwrapPage<ResourceActionResultDTO>(body);
 }

@@ -5,6 +5,10 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import com.wiki4ai.util.Times;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+
 
 /**
  * Data Transfer Object for a single hit of the global (cross-project) hybrid
@@ -45,4 +49,17 @@ public class GlobalSearchResultDTO {
     @Schema(description = "Context snippet of ~200 characters around the first keyword occurrence "
             + "(or the beginning of the content when the keyword is not present literally)")
     private String excerpt;
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code updatedAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @Schema(accessMode = Schema.AccessMode.READ_ONLY, description = "updatedAt ako ISO 8601 s 'Z' (UTC), WIKI4AI-221")
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getUpdatedAtUtc() {
+        return Times.utc(this.updatedAt);
+    }
+
 }

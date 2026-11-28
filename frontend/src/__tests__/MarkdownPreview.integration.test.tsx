@@ -112,6 +112,41 @@ describe('MarkdownPreview integration (real react-markdown, no mock)', () => {
     expect(code.trim()).toBe(SEQUENCE_DIAGRAM);
   });
 
+  /**
+   * WIKI4AI-204: dva smery tej istej mince.
+   *
+   *  - Mermaid blok musí do `mermaid.render` dostať pseudo-tag escapovaný na
+   *    Mermaid entity `#lt;`/`#gt;`, inak sank zožerie zvyšok labelu;
+   *  - bežný markdown s escapovaným HTML sa meniť nesmie — `&lt;jwt&gt;` v
+   *    odseku sa zobrazuje ako `<jwt>` už dnes a `<jwt>` v code fence je
+   *    doslovný text. Oprava je výhradne na ceste do Mermaidu.
+   */
+  it('escapes pseudo-tag in the mermaid block but leaves escaped HTML in markdown alone', async () => {
+    const content = [
+      'Header: Authorization: Bearer &lt;jwt&gt;.',
+      '',
+      '```',
+      'raw fence: Bearer <jwt>',
+      '```',
+      '',
+      '```mermaid',
+      'flowchart TD',
+      '  A["Authorization: header Bearer <jwt>"] --> B[Next]',
+      '```',
+    ].join('\n');
+
+    const { container } = render(<MarkdownPreview content={content} />);
+
+    await waitFor(() => expect(mockMermaidRender).toHaveBeenCalledTimes(1));
+    const [, code] = mockMermaidRender.mock.calls[0];
+    expect(code).toContain('Bearer #lt;jwt#gt;');
+    expect(code).not.toContain('<jwt>');
+
+    // bežný markdown: entity sa zobrazia ako `<jwt>`, code fence ostáva doslovný
+    expect(container.querySelector('p')?.textContent).toBe('Header: Authorization: Bearer <jwt>.');
+    expect(container.querySelector('pre code')?.textContent).toContain('raw fence: Bearer <jwt>');
+  });
+
   it('renders multiple mermaid blocks as separate SVG diagrams', async () => {
     const content = `# Diagrams
 

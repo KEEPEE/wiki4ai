@@ -550,8 +550,8 @@ class WorkItemEventIntegrationTest {
         }
 
         @Test
-        @DisplayName("an update that changes no state records no event")
-        void renameRecordsNothing() throws Exception {
+        @DisplayName("a rename records 'fields_changed'; asking for the state it already has records nothing")
+        void renameRecordsAnEditAndNoTransition() throws Exception {
             Long id = createItem();
 
             mockMvc.perform(put("/api/v1/work-items/" + id)
@@ -561,9 +561,12 @@ class WorkItemEventIntegrationTest {
             putStatus(id, WorkItem.STATUS_BACKLOG);
 
             assertThat(namesOf(eventsOf(id)))
-                    .as("a rename is not a state change, and asking for the state the item already "
-                            + "had changed nothing either")
-                    .containsExactly(WorkItemEvent.EVENT_CREATED);
+                    .as("WIKI4AI-237 §3 superseded 145's silence about renames: an edit that changes "
+                            + "a value is audited. What survives of 145 is the shape — the edit row "
+                            + "carries no status pair, and a request that changed nothing (the state "
+                            + "the item already had) still records nothing.")
+                    .containsExactly(WorkItemEvent.EVENT_CREATED,
+                            WorkItemEvent.EVENT_FIELDS_CHANGED);
         }
     }
 

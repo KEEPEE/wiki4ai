@@ -6,6 +6,10 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
+import com.wiki4ai.util.Times;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+
 
 /**
  * Output DTO returned by vault API endpoints.
@@ -30,6 +34,13 @@ public class VaultEntryResponseDTO {
     private String url;
 
     private String groupPath;
+
+    /**
+     * WIKI4AI-264: the human's "this entry is sensitive" flag, copied verbatim into the
+     * vault read audit on every agent read. Additive like {@code cryptoVersion} was: the
+     * current frontend's type does not name it and unknown JSON properties are ignored.
+     */
+    private Boolean sensitive;
 
     private LocalDateTime createdAt;
 
@@ -77,4 +88,27 @@ public class VaultEntryResponseDTO {
      * the row, and it says nothing about the plaintext.
      */
     private String v1Digest;
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code createdAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getCreatedAtUtc() {
+        return Times.utc(this.createdAt);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code updatedAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getUpdatedAtUtc() {
+        return Times.utc(this.updatedAt);
+    }
+
 }

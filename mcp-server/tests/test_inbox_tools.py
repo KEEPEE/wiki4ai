@@ -13,12 +13,25 @@ and the split is the point of the story:
   (_api_request called zero times, asserted on the mock, never on real HTTP).
 - an empty cursor is the first page, not an error.
 
-Every test mocks mcp_server._api_request. No test opens a socket.
+WIKI4AI-245 adds two things to that contract and both are additive:
+
+- inbox_mark_seen accepts `before` — an ISO 8601 instant or an inbox cursor — and the
+  MCP layer forwards it verbatim without judging its format. Which of `eventId` and
+  `before` wins is the SERVER's rule (eventId), so the tests assert that the MCP layer
+  sends both and decides neither.
+- inbox_poll may answer with 'expiredCount' / 'supersededCount'. They must pass through
+  untouched, and must NOT be invented as null when the backend said nothing — the REST
+  side pins the same thing (WorkItemCommentRetractIntegrationTest#inboxResponseShapeIsUnchanged).
+
+Every test mocks the HTTP layer: mcp_server._api_request, or mcp_server.urlopen where
+the point is the request that actually goes out. No test opens a socket.
 """
 
 import asyncio
 import inspect
+import json
 import os
+import re
 import sys
 from unittest.mock import patch
 
@@ -74,6 +87,41 @@ SAMPLE_INBOX = {
     "limit": 50,
     "totalElements": 2,
 }
+
+# WIKI4AI-245: the same page, but one that left rows out and therefore says so.
+INBOX_PAGE_WITH_COUNTERS = {**SAMPLE_INBOX, "expiredCount": 1, "supersededCount": 3}
+
+INBOX_KEYS = {"items", "nextCursor", "limit", "totalElements"}
+
+
+def _fake_urlopen(response_body: bytes, captured: dict):
+    """Stand in for urllib.request.urlopen: record the Request, answer without a socket.
+
+    Used where the point is the request that actually leaves this process — the body as
+    serialized for the wire — not only the dict the tool handed to _api_request.
+    """
+    class _Response:
+        def read(self) -> bytes:
+            return response_body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        captured["method"] = req.get_method()
+        captured["url"] = req.full_url
+        captured["body"] = req.data
+        return _Response()
+
+    return fake_urlopen
+
+
+def _body_sent(call) -> object:
+    """The body a call handed _api_request, or None when it sent no body at all."""
+    return call.args[2] if len(call.args) > 2 else None
 
 
 # ─── inbox_poll: the read path ───────────────────────────────────────────────
@@ -217,6 +265,57 @@ def test_inbox_poll_propagates_404_unknown_actor(api):
     assert "999" in exc.value.message
 
 
+# ─── inbox_poll: the WIKI4AI-245 counters ────────────────────────────────────
+
+def test_inbox_poll_passes_through_the_counters_the_backend_returned(api):
+    """A page that skipped rows says so, and the MCP layer must not lose that."""
+    api.return_value = INBOX_PAGE_WITH_COUNTERS
+
+    result = inbox_poll(7)
+
+    assert result["expiredCount"] == 1
+    assert result["supersededCount"] == 3
+    # Pass-through, not reconstruction: the rest of the page is untouched too.
+    assert result["items"] == SAMPLE_INBOX["items"]
+    assert result["nextCursor"] == SAMPLE_INBOX["nextCursor"]
+
+
+def test_inbox_poll_adds_no_counter_keys_when_the_backend_returned_none(api):
+    """The MCP mirror of the REST-side key-set assertion.
+
+    WorkItemCommentRetractIntegrationTest#inboxResponseShapeIsUnchanged pins that a page
+    which skipped nothing has exactly four keys. A tool that added
+    'expiredCount': None would keep the key set growing on every page and teach agents
+    that a null means 'nothing was skipped' — the backend says the same thing by
+    leaving the key out.
+    """
+    api.return_value = SAMPLE_INBOX
+
+    result = inbox_poll(7)
+
+    assert set(result) == INBOX_KEYS
+    assert "expiredCount" not in result
+    assert "supersededCount" not in result
+
+
+def test_inbox_poll_counters_survive_the_http_layer_and_null_is_not_added():
+    """Same two claims, one level down: parsed from the backend's JSON, not from a mock dict."""
+    captured = {}
+    with patch("mcp_server.urlopen",
+               _fake_urlopen(json.dumps(INBOX_PAGE_WITH_COUNTERS).encode("utf-8"), captured)):
+        with_counters = inbox_poll(7)
+
+    assert captured["method"] == "GET"
+    assert captured["url"].endswith("/v1/actors/7/inbox?limit=50")
+    assert (with_counters["expiredCount"], with_counters["supersededCount"]) == (1, 3)
+
+    with patch("mcp_server.urlopen",
+               _fake_urlopen(json.dumps(SAMPLE_INBOX).encode("utf-8"), captured)):
+        plain = inbox_poll(7)
+
+    assert set(plain) == INBOX_KEYS
+
+
 # ─── inbox_mark_seen: the write path ─────────────────────────────────────────
 
 def test_inbox_mark_seen_without_event_id_marks_everything(api):
@@ -308,6 +407,109 @@ def test_inbox_mark_seen_never_reads_the_inbox(api):
     assert "/inbox?" not in api.call_args.args[1]
 
 
+# ─── inbox_mark_seen: the WIKI4AI-245 'before' ───────────────────────────────
+
+def test_inbox_mark_seen_sends_before_in_the_body(api):
+    """An ISO instant reaches the request body as {'before': ...}."""
+    api.return_value = {}
+
+    inbox_mark_seen(7, before="2026-10-10T12:00:00Z")
+
+    method, path, body = api.call_args.args
+    assert method == "POST"
+    assert path == "/v1/actors/7/inbox/mark-seen"
+    assert body == {"before": "2026-10-10T12:00:00Z"}
+
+
+def test_inbox_mark_seen_forwards_an_inbox_cursor_as_before(api):
+    """The cursor inbox_poll returned is the other accepted shape, sent back verbatim."""
+    api.return_value = {}
+    cursor = SAMPLE_INBOX["nextCursor"]
+
+    inbox_mark_seen(7, before=cursor)
+
+    assert api.call_args.args[2] == {"before": cursor}
+
+
+def test_inbox_mark_seen_before_reaches_the_serialized_request_body():
+    """Not just the dict the tool built — the bytes that go on the wire."""
+    captured = {}
+    cursor = SAMPLE_INBOX["nextCursor"]
+
+    with patch("mcp_server.urlopen", _fake_urlopen(b"", captured)):
+        result = inbox_mark_seen(7, before=cursor)
+
+    assert result == {}
+    assert captured["method"] == "POST"
+    assert captured["url"].endswith("/v1/actors/7/inbox/mark-seen")
+    assert json.loads(captured["body"]) == {"before": cursor}
+
+
+def test_inbox_mark_seen_sends_both_fields_and_decides_neither(api):
+    """Precedence is the server's rule. The MCP layer forwards both and picks no winner.
+
+    A tool that dropped 'before' when 'event_id' was present would look equivalent on the
+    happy path and would be lying about what the caller sent — and a tool that dropped
+    'event_id' would silently change the marker of every existing caller.
+    """
+    api.return_value = {}
+
+    inbox_mark_seen(7, event_id=123, before="2026-10-10T12:00:00Z")
+
+    assert api.call_count == 1
+    assert api.call_args.args[2] == {"eventId": 123, "before": "2026-10-10T12:00:00Z"}
+
+
+def test_inbox_mark_seen_does_not_judge_the_format_of_before(api):
+    """Thin layer: a value that is neither an instant nor a cursor still reaches the server."""
+    api.side_effect = _backend_error(
+        400, "Field 'before' must be an ISO 8601 timestamp or an inbox cursor returned by "
+             "inbox_poll; got 'yesterday'")
+
+    with pytest.raises(MCPToolError) as exc:
+        inbox_mark_seen(7, before="yesterday")
+
+    assert api.call_count == 1
+    assert exc.value.status_code == 400
+    assert "before" in exc.value.message
+
+
+def test_inbox_mark_seen_event_id_behaviour_is_unchanged_by_before(api):
+    """Additive only: every call shape that worked before still produces the same body."""
+    api.return_value = {}
+
+    inbox_mark_seen(7)
+    assert _body_sent(api.call_args) is None
+
+    inbox_mark_seen(7, 123)  # positional: 'before' did not steal the second slot
+    assert _body_sent(api.call_args) == {"eventId": 123}
+
+    inbox_mark_seen(7, event_id=123)
+    assert _body_sent(api.call_args) == {"eventId": 123}
+
+    assert api.call_count == 3
+
+
+def test_inbox_mark_seen_signature_keeps_event_id_first():
+    """The MCP surface is a contract (D-85/3): a new parameter is appended and optional."""
+    params = list(inspect.signature(inbox_mark_seen).parameters.values())
+
+    assert [p.name for p in params] == ["actor_id", "event_id", "before"]
+    assert all(p.default is None for p in params[1:])
+
+
+def test_inbox_mark_seen_exposes_before_as_an_optional_string_in_its_schema():
+    """What an agent actually reads is the tool schema, not the Python signature."""
+    server = create_mcp_server()
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    schema = tools["inbox_mark_seen"].parameters
+
+    assert "before" in schema["properties"]
+    assert {"type": "string"} in schema["properties"]["before"]["anyOf"]
+    assert schema["properties"]["before"]["default"] is None
+    assert schema.get("required") == ["actor_id"]
+
+
 # ─── Registration and docstrings ─────────────────────────────────────────────
 
 def test_inbox_tools_are_registered_in_tools_list():
@@ -332,8 +534,135 @@ def test_inbox_tools_document_their_error_codes(tool_name):
     )
 
 
+def _backend_streams() -> set:
+    """Prudy, ktore tvrdi backend — generovany popis `InboxItemDTO.stream` v snapshote.
+
+    Snapshot `docs/openapi/coordination-api.json` je byte-shodny s vykreslenim anotaci
+    (CoordinationContractSnapshotTest) a Java strana ho stavia z konstant
+    `InboxItemDTO.STREAM_*` (InboxStreamTextGuardTest). Pravda ma teda jedno miesto a
+    tento test sa pozerava odtial — nie z hardcodovaneho zoznamu, ktory by si niesol
+    vlastnu pravdu v sebe.
+    """
+    snapshot = os.path.join(os.path.dirname(__file__),
+                            '..', '..', 'docs', 'openapi', 'coordination-api.json')
+    with open(snapshot, encoding="utf-8") as handle:
+        document = json.load(handle)
+    description = (document["components"]["schemas"]["InboxItemDTO"]
+                   ["properties"]["stream"]["description"])
+    streams = {token.strip() for token in description.split("|") if token.strip()}
+    assert streams, "snapshot nevymenova ziaden prud — straz prisla o pravdu"
+    return streams
+
+
+def _docstring_stream_values(docstring: str) -> set:
+    """Hodnoty pola 'stream', ktore vymenuvava veta v docstringi."""
+    match = re.search(r"carries 'stream' with one of:\s*([a-z_,\s]+)\.", docstring)
+    assert match, ("docstring inbox_poll uz neobsahuje vetu, ktora vymenuvava hodnoty "
+                   "'stream' — straz ju cita zamerne, pridaj ju spat")
+    return {token.strip() for token in match.group(1).split(",") if token.strip()}
+
+
+NUMBER_WORDS = {
+    0: "Zero", 1: "One", 2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six",
+    7: "Seven", 8: "Eight", 9: "Nine", 10: "Ten", 11: "Eleven", 12: "Twelve",
+}
+
+
+def test_inbox_poll_docstring_names_every_stream_the_backend_emits():
+    """WIKI4AI-230: the docstring IS the contract an agent reads.
+
+    An MCP contract that names fewer streams than the backend emits tells an agent to
+    ignore rows it is actually receiving — the failure is silent, because the extra rows
+    look like noise rather than like a missing feature. And a contract that names a stream
+    the backend does not emit sends the reader after something that never arrives.
+
+    **What was wrong with this very test.** Until WIKI4AI-251 MR2 it hardcoded six stream
+    names and the literal `"Six streams"`. So when the seventh stream (`window_closing`)
+    was added, the test stayed green — it *demanded* the stale word. A guard that carries
+    its own truth inside itself cannot catch growth, only shrinkage, and this one actively
+    pinned the drift: the docstring had to keep saying six to stay green. The list and the
+    count word are therefore now **derived from the snapshot**, so the only way to change
+    them is to change the backend vocabulary.
+
+    Both directions are asserted as sets: every backend stream must be named, and the
+    enumeration must name nothing the backend does not emit.
+    """
+    docstring = inspect.getdoc(mcp_server.inbox_poll) or ""
+    streams = _backend_streams()
+
+    for stream in streams:
+        assert stream in docstring, f"prud '{stream}' nie v kontrakty inbox_poll"
+
+    listed = _docstring_stream_values(docstring)
+    assert listed == streams, (
+        f"docstring vymenuvava {sorted(listed)}, backend emituje {sorted(streams)}; "
+        f"chýba: {sorted(streams - listed)}, navyše: {sorted(listed - streams)}")
+
+    # Pocet slovom sa odvozuje od poctu, nie hardcoduje — presne toto miesto minule
+    # zamrzlo, lebo hardcodovane 'Six streams' bolo pozadovana, nie povolená hodnota.
+    expected_word = NUMBER_WORDS[len(streams)]
+    assert f"{expected_word} streams" in docstring, (
+        f"docstring by mal povedať '{expected_word} streams' (backend má "
+        f"{len(streams)}), ale hľadaný reťazec tam nie je")
+    for number, word in NUMBER_WORDS.items():
+        if number != len(streams):
+            assert f"{word} streams" not in docstring, (
+                f"doktryna tvrdí {len(streams)} prúdov, no v texte prežil starší "
+                f"počet '{word} streams' — agent potom zoznamu prestane veriť")
+
+
+def test_inbox_poll_docstring_explains_every_stream_not_just_lists_it():
+    """Kazdy prud sa v proze aspon raz vysvetli, nie je len vycteny.
+
+    Vymenovany zoznam agentovi nepovie, co s tym ktorym prudom ma robit. Prave takto
+    zmizol vyznam `released` — proza ho opisovala, ale jeho meno vôbec nevyslovila,
+    a tento test to chytil.
+    """
+    docstring = inspect.getdoc(mcp_server.inbox_poll) or ""
+
+    for stream in _backend_streams():
+        assert docstring.count(stream) >= 2, (
+            f"prud {stream!r} sa v docstringi len vymenúva — kto preskočí zoznam, "
+            f"o ňom sa nedozvie nič")
+
+
+def test_inbox_poll_docstring_promises_cursor_backwards_compatibility():
+    """Agent sa musí správať k starému kurzoru rovnako ako backend."""
+    docstring = inspect.getdoc(mcp_server.inbox_poll) or ""
+
+    assert "still accepted" in docstring
+
+
 def test_inbox_poll_docstring_says_a_get_does_not_move_the_marker():
     """The property an agent must not have to discover by experiment."""
     docstring = inspect.getdoc(mcp_server.inbox_poll) or ""
     assert "marker" in docstring
     assert "inbox_mark_seen" in docstring
+
+
+def test_inbox_mark_seen_docstring_names_before_and_the_precedence_that_applies():
+    """An agent decides what to send from this docstring alone.
+
+    Two things it must not have to discover by experiment: that 'before' exists, and
+    which field wins when both are sent. A docstring that offers both without naming the
+    winner leaves the agent guessing at the state of its own marker.
+    """
+    docstring = inspect.getdoc(mcp_server.inbox_mark_seen) or ""
+
+    assert "before" in docstring
+    assert "precedence" in docstring.lower()
+    assert "ignored" in docstring
+    # The layer's own limit: it forwards, it does not resolve.
+    assert "verbatim" in docstring
+    # And the error an invalid value produces is named by the field the agent sent.
+    assert "'before'" in docstring
+
+
+def test_inbox_poll_docstring_documents_the_optional_counters():
+    """Keys that appear only sometimes must be documented, or they read as noise."""
+    docstring = inspect.getdoc(mcp_server.inbox_poll) or ""
+
+    for key in ("expiredCount", "supersededCount"):
+        assert key in docstring, f"{key} nie v kontrakty inbox_poll"
+    # Absent, not null — the difference is what keeps the key set stable (D-85).
+    assert "absent" in docstring

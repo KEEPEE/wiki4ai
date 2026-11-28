@@ -33,7 +33,7 @@ Role checks (USER vs ADMIN) and per-project permissions (READ/CREATE/UPDATE/DELE
 
 - `POST /api/v1/auth/login` and `POST /api/v1/auth/token` both return a fresh `{accessToken, refreshToken}` pair.
 - The refresh token is persisted in the `refresh_tokens` table — **one per user** (unique `user_id`). Every login/token call deletes the previous row and inserts the new one (serialized by striped locks to avoid unique-constraint races). A refresh token with `expiresAt = null` never expires.
-- Named API tokens (`POST /api/v1/auth/token/named`) are separate JWT access tokens stored in `api_tokens`, manageable per user, optionally infinite-lived. They are **deprecated** in favor of hashed `w4a_` tokens (`/api/v1/tokens`, see [API tokens](#api-tokens-apiv1tokens--hashed-w4a_-tokens)); legacy rows keep authenticating unchanged.
+- Named API tokens (`POST /api/v1/auth/token/named`) are separate JWT access tokens stored in `api_tokens`, manageable per user. Since WIKI4AI-254 every mint carries an expiry: an explicit `expiresAt`, or `ttlMinutes` (1..525600), or a 30-day default — the endpoint no longer mints tokens without `exp`. They are **deprecated** in favor of hashed `w4a_` tokens (`/api/v1/tokens`, see [API tokens](#api-tokens-apiv1tokens--hashed-w4a_-tokens)); legacy rows keep authenticating unchanged.
 
 **Registration policy** (`auth.registration.open`, env `AUTH_REGISTRATION_OPEN`, tri-state):
 
@@ -59,7 +59,7 @@ Role checks (USER vs ADMIN) and per-project permissions (READ/CREATE/UPDATE/DELE
 | GET | `/me` | JWT | 200 `UserDTO` | 401 unauthenticated / user not in DB |
 | PUT | `/me` | JWT | 200 `UserDTO` | 409 username/email taken; 400 wrong current password |
 | POST | `/token` | JWT | 200 `AuthResponseDTO` (fresh pair) | 401 unauthenticated / user not in DB |
-| POST | `/token/named` | JWT | 201 `TokenResponseDTO` | 400 missing name; 401 |
+| POST | `/token/named` | JWT | 201 `TokenResponseDTO` | 400 missing name or `ttlMinutes` outside 1..525600; 401 |
 | GET | `/tokens` | JWT | 200 `List<TokenResponseDTO>` (token values **not** exposed — `accessToken` is null in listings) | 401 |
 | DELETE | `/token/{tokenId}` | JWT, owner only | 204 | 401; 404 not found / not owner |
 | GET | `/health` | public | 200 `{"status":"UP","service":"auth"}` | — |

@@ -358,18 +358,36 @@ public class AuthController {
 
     /**
      * DTO for creating a named API token.
+     *
+     * <p>{@code ttlMinutes} is the WIKI4AI-254 addition: an optional lifetime in
+     * minutes, used when the caller sends no {@code expiresAt}. It is additive —
+     * a request that sends only {@code name} and/or {@code expiresAt} behaves as
+     * before except that omitting {@code expiresAt} no longer means "never
+     * expires" (see {@link AuthService#generateNamedApiToken}).
      */
-    public record CreateTokenRequest(String name, LocalDateTime expiresAt) {}
+    public record CreateTokenRequest(String name, LocalDateTime expiresAt, Integer ttlMinutes) {}
 
     /**
      * Generate a new named API token (JWT access token) for the currently authenticated user.
-     * The token is stored with a custom name and optional expiration date.
-     * If no expiration date is provided, the token never expires (infinite lifetime).
+     * The token is stored with a custom name and an expiration: an explicit
+     * {@code expiresAt} wins, otherwise {@code ttlMinutes} (1..{@value AuthService#MAX_NAMED_TOKEN_TTL_MINUTES})
+     * is applied to now, and with neither the default
+     * {@value AuthService#DEFAULT_NAMED_TOKEN_TTL_MINUTES} minutes (30 days) is used.
+     *
+     * <p><b>WIKI4AI-254 — omitting {@code expiresAt} used to mint a JWT with no
+     * {@code exp} at all.</b> Such a credential can never expire; WIKI4AI-197 refused
+     * to authenticate it ("a credential that cannot expire cannot be retired"), and
+     * WIKI4AI-253 re-admitted it only while a live {@code api_tokens} row backs it.
+     * Revocable is not the same as finite, and as long as this endpoint minted
+     * without {@code exp}, new permanent credentials kept being created. The minting
+     * now always carries an expiry. Existing rows — including the two legacy
+     * no-{@code exp} tokens — are untouched and keep authenticating through the
+     * WIKI4AI-253 gate.
      */
     @PostMapping("/token/named")
-    @Operation(summary = "Generate named API token", description = "Generates a new JWT access token for the authenticated user with a custom name and optional expiration. Stored in database for management.")
+    @Operation(summary = "Generate named API token", description = "Generates a new JWT access token for the authenticated user with a custom name and an expiration (explicit expiresAt, ttlMinutes, or a 30-day default). Stored in database for management.")
     @ApiResponse(responseCode = "201", description = "Named token generated successfully")
-    @ApiResponse(responseCode = "400", description = "Invalid request (e.g., missing name)")
+    @ApiResponse(responseCode = "400", description = "Invalid request (missing name, or ttlMinutes outside 1..525600)")
     @ApiResponse(responseCode = "401", description = "Authentication required - no valid JWT token provided")
     public ResponseEntity<?> generateNamedToken(@Valid @RequestBody CreateTokenRequest request) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
@@ -387,6 +405,19 @@ public class AuthController {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
         }
 
+        // WIKI4AI-254: ttlMinutes is validated here, in the same 400 style as the
+        // name rule, so an out-of-range request never reaches the service and never
+        // leaves a row behind.
+        if (request.ttlMinutes != null
+                && (request.ttlMinutes < AuthService.MIN_NAMED_TOKEN_TTL_MINUTES
+                        || request.ttlMinutes > AuthService.MAX_NAMED_TOKEN_TTL_MINUTES)) {
+            Map<String, String> error = new HashMap<>();
+            error.put("error", "ttlMinutes must be between "
+                    + AuthService.MIN_NAMED_TOKEN_TTL_MINUTES + " and "
+                    + AuthService.MAX_NAMED_TOKEN_TTL_MINUTES);
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
+        }
+
         // WIKI4AI-197 (REV-2 P0 #6): same rule, worse shape — with no expiresAt the
         // named token carries no exp at all, so one API token could permanently clone
         // itself. The frontend moved to POST /api/v1/tokens (ProfilePage.tsx), so this
@@ -394,7 +425,8 @@ public class AuthController {
         rejectApiTokenMinting(authentication, "mint a named API token");
 
         String username = authentication.getName();
-        TokenResponseDTO response = authService.generateNamedApiToken(username, request.name, request.expiresAt);
+        TokenResponseDTO response = authService.generateNamedApiToken(
+                username, request.name, request.expiresAt, request.ttlMinutes);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }

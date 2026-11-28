@@ -2,9 +2,9 @@
 
 This document defines the standard workflow for all agents working on tasks in the **wiki4ai** Jira project.
 
-Jira board: https://keepee777.atlassian.net/jira/software/projects/WIKI4AI/boards/35/backlog
+Jira board: https://example.atlassian.net/jira/software/projects/WIKI4AI/boards/35/backlog
 
-**Single source of truth for the development workflow:** the wiki doc `Wiki4AI — vývojový workflow (Jira + repo + deploy + e2e)` — project `agent-helpers`, slug `wiki4ai-vyvojovy-workflow-jira-repo-deploy-e2e` (WebUI: http://192.168.77.219:3016/projects/agent-helpers/documents/423). Read it at the start of every task; when this file and that doc disagree, update both in the same commit.
+**Single source of truth for the development workflow:** the wiki doc `Wiki4AI — vývojový workflow (Jira + repo + deploy + e2e)` — project `agent-helpers`, slug `wiki4ai-vyvojovy-workflow-jira-repo-deploy-e2e` (WebUI: http://192.0.2.219:3016/projects/agent-helpers/documents/423). Read it at the start of every task; when this file and that doc disagree, update both in the same commit.
 
 ---
 
@@ -93,7 +93,7 @@ Reporting goes through **Telegram** (bot AstreadBot, private chat) using `mcp__t
 
 Every build must be traceable: **no stack may pin `:latest`**.
 
-- **Tagging:** each `build-*` job in `.gitlab-ci.yml` (`build-backend`, `build-frontend`, `build-mcp`, `build-embedding`) pushes its image to `git.keepee.duckdns.org/services/wiki4ai/<name>` under **two tags**:
+- **Tagging:** each `build-*` job in `.gitlab-ci.yml` (`build-backend`, `build-frontend`, `build-mcp`, `build-embedding`) pushes its image to `git.example.com/services/wiki4ai/<name>` under **two tags**:
   - `<CI_COMMIT_SHORT_SHA>` — the 8-char commit SHA; immutable, traceable tag (the one you pin), and
   - `latest` — a moving convenience pointer only; never reference it from a stack.
 - **Deploy = explicit SHA tag, automatic on push to `main`:**

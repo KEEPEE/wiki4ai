@@ -3,12 +3,16 @@ package com.wiki4ai.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wiki4ai.config.JwtAuthenticationFilter.ApiTokenAuthenticationDetails;
 import com.wiki4ai.dto.ActorCreateDTO;
+import com.wiki4ai.dto.ActorAlertDTO;
 import com.wiki4ai.dto.ActorDTO;
+import com.wiki4ai.dto.ActorEventDTO;
 import com.wiki4ai.dto.ActorHeartbeatDTO;
 import com.wiki4ai.dto.ActorUpdateDTO;
 import com.wiki4ai.dto.ActorWhoamiDTO;
 import com.wiki4ai.repository.ActorRepository;
 import com.wiki4ai.repository.UserRepository;
+import com.wiki4ai.service.ActorAvailabilityService;
+import com.wiki4ai.service.ActorHealthService;
 import com.wiki4ai.service.ActorService;
 import com.wiki4ai.service.ApiTokenService;
 import com.wiki4ai.service.RequestActorResolver;
@@ -91,6 +95,25 @@ class ActorControllerTest {
     @MockBean
     private UserRepository userRepository;
 
+    /**
+     * WIKI4AI-232: the health-report endpoints (POST/GET /{id}/events) live in
+     * ActorHealthService. Mocked like the other collaborators — the slice tests the
+     * controller, the integration test of the same card tests the service.
+     */
+    @MockBean
+    private ActorHealthService actorHealthService;
+
+    /**
+     * WIKI4AI-251 MR2: the actor's own availability window (GET/PUT /{id}/availability,
+     * POST /{id}/override, GET /{id}/schedule/next). Mocked like the other
+     * collaborators — without it the slice cannot build the controller at all, because
+     * the constructor gained a fifth parameter. The arithmetic of a schedule is tested
+     * in {@code ActorAvailabilityIntegrationTest}; this slice tests only that the
+     * endpoints exist, answer and enforce.
+     */
+    @MockBean
+    private ActorAvailabilityService actorAvailabilityService;
+
     private final LocalDateTime now = LocalDateTime.of(2026, 9, 15, 10, 0);
 
     private ActorDTO sampleActor() {
@@ -119,7 +142,7 @@ class ActorControllerTest {
         @Test
         @DisplayName("Returns 200 with the actor list")
         void shouldListActors() throws Exception {
-            given(actorService.listActors(isNull(), anyString())).willReturn(List.of(sampleActor()));
+            given(actorService.listActors(isNull(), isNull(), anyString())).willReturn(List.of(sampleActor()));
 
             mockMvc.perform(get("/api/v1/actors"))
                     .andExpect(status().isOk())
@@ -132,7 +155,7 @@ class ActorControllerTest {
         @Test
         @DisplayName("Passes the status filter to the service")
         void shouldPassStatusFilter() throws Exception {
-            given(actorService.listActors(eq("paused"), anyString())).willReturn(List.of());
+            given(actorService.listActors(eq("paused"), isNull(), anyString())).willReturn(List.of());
 
             mockMvc.perform(get("/api/v1/actors").param("status", "paused"))
                     .andExpect(status().isOk())
@@ -144,11 +167,35 @@ class ActorControllerTest {
         void shouldRejectUnknownStatus() throws Exception {
             willThrow(new com.wiki4ai.exception.BadRequestException(
                     "Invalid status 'bogus'. Allowed values: 'active', 'paused', 'archived'"))
-                    .given(actorService).listActors(eq("bogus"), anyString());
+                    .given(actorService).listActors(eq("bogus"), isNull(), anyString());
 
             mockMvc.perform(get("/api/v1/actors").param("status", "bogus"))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.error").value("Bad Request"));
+        }
+
+        // ── WIKI4AI-224: the projectId filter ─────────────────────────────────
+
+        @Test
+        @DisplayName("Passes the projectId filter to the service")
+        void shouldPassProjectIdFilter() throws Exception {
+            given(actorService.listActors(isNull(), eq(7L), anyString()))
+                    .willReturn(List.of(sampleActor()));
+
+            mockMvc.perform(get("/api/v1/actors").param("projectId", "7"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].handle").value("agent-coder"));
+        }
+
+        @Test
+        @DisplayName("Returns 404 when the projectId filter names no visible project")
+        void shouldReturn404ForInvisibleProjectFilter() throws Exception {
+            willThrow(new EntityNotFoundException("Project not found with id: 99"))
+                    .given(actorService).listActors(isNull(), eq(99L), anyString());
+
+            mockMvc.perform(get("/api/v1/actors").param("projectId", "99"))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error").value("Not Found"));
         }
     }
 
@@ -191,7 +238,16 @@ class ActorControllerTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(body))
                     .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.errors.handle").exists());
+                    .andExpect(jsonPath("$.errors.handle").exists())
+                    // WIKI4AI-248, additive: 'errors' stays exactly as it was; what is new is
+                    // the same fact as an array of {field, message} objects and a non-empty
+                    // 'message'. Measured on dev this body had NO message at all — the only
+                    // 400 of the coordination API whose 'message' was an empty string.
+                    .andExpect(jsonPath("$.fieldErrors", org.hamcrest.Matchers.hasSize(1)))
+                    .andExpect(jsonPath("$.fieldErrors[0].field").value("handle"))
+                    .andExpect(jsonPath("$.fieldErrors[0].message")
+                            .value("Actor handle is required"))
+                    .andExpect(jsonPath("$.message").value("Actor handle is required"));
         }
 
         @Test
@@ -205,7 +261,10 @@ class ActorControllerTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(body))
                     .andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.errors.handle").exists());
+                    .andExpect(jsonPath("$.errors.handle").exists())
+                    // WIKI4AI-248, additive.
+                    .andExpect(jsonPath("$.fieldErrors[0].field").value("handle"))
+                    .andExpect(jsonPath("$.message").isNotEmpty());
         }
 
         @Test
@@ -408,6 +467,28 @@ class ActorControllerTest {
         }
 
         @Test
+        @DisplayName("Returns 204 and binds the WIKI4AI-224 fields state/sessionRef/contextUsedPct")
+        void shouldAcceptHarnessStateFields() throws Exception {
+            mockMvc.perform(post("/api/v1/actors/1/heartbeat")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"state\":\"running\",\"sessionRef\":\"dsh-42\","
+                                    + "\"contextUsedPct\":37}"))
+                    .andExpect(status().isNoContent());
+
+            // The words reach the service as themselves. A DTO that quietly dropped
+            // them would look identical from the status code alone.
+            ArgumentCaptor<ActorHeartbeatDTO> captor =
+                    ArgumentCaptor.forClass(ActorHeartbeatDTO.class);
+            org.mockito.Mockito.verify(actorService).heartbeat(eq(1L), captor.capture(), anyString());
+            org.assertj.core.api.Assertions.assertThat(captor.getValue().getState())
+                    .isEqualTo("running");
+            org.assertj.core.api.Assertions.assertThat(captor.getValue().getSessionRef())
+                    .isEqualTo("dsh-42");
+            org.assertj.core.api.Assertions.assertThat(captor.getValue().getContextUsedPct())
+                    .isEqualTo(37);
+        }
+
+        @Test
         @DisplayName("Returns 400 for an unknown presence status")
         void shouldReturn400ForUnknownPresenceStatus() throws Exception {
             willThrow(new com.wiki4ai.exception.BadRequestException(
@@ -489,6 +570,120 @@ class ActorControllerTest {
             mockMvc.perform(post("/api/v1/actors/1/heartbeat"))
                     .andExpect(status().isForbidden())
                     .andExpect(jsonPath("$.message").value("Authentication required"));
+        }
+    }
+
+    // ── POST /api/v1/actors/{id}/events (WIKI4AI-232) ─────────────────────────
+
+    /**
+     * HTTP contract of the health-report endpoints. What a report means and what is
+     * stored is proven in {@code ActorHealthEventsIntegrationTest}; here the question
+     * is what the endpoint answers: 201 with the stored row, 400 for a body that
+     * cannot be a report, 403/404 for an actor you may not report for.
+     */
+    @Nested
+    @DisplayName("POST /api/v1/actors/{id}/events — hlásenie zdravia")
+    class RecordActorEvent {
+
+        @Test
+        @DisplayName("201 a uložená udalosť vrátane id a Utc dvojníka createdAt")
+        void shouldReturn201WithStoredEvent() throws Exception {
+            given(actorHealthService.recordEvent(eq(1L), any(), anyString()))
+                    .willReturn(ActorEventDTO.builder()
+                            .id(11L).actorId(1L).eventType("compaction_failed")
+                            .detail("compact 2/3 failed").createdAt(now).build());
+
+            mockMvc.perform(post("/api/v1/actors/1/events")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"eventType\":\"compaction_failed\",\"detail\":\"compact 2/3 failed\"}"))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.id").value(11))
+                    .andExpect(jsonPath("$.eventType").value("compaction_failed"))
+                    .andExpect(jsonPath("$.createdAtUtc").value(org.hamcrest.Matchers.endsWith("Z")));
+        }
+
+        @Test
+        @DisplayName("pct mimo 0..100 je 400 skôr, než sa vôbec niečo volá")
+        void shouldRejectPctOutOfRangeBeforeCallingTheService() throws Exception {
+            mockMvc.perform(post("/api/v1/actors/1/events")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"eventType\":\"context_usage\",\"pct\":150}"))
+                    .andExpect(status().isBadRequest());
+
+            org.mockito.Mockito.verify(actorHealthService, org.mockito.Mockito.never())
+                    .recordEvent(eq(1L), any(), anyString());
+        }
+
+        @Test
+        @DisplayName("400 so správou, ktorá vymenúva prípustné hodnoty; 403 a 404 podľa ownera")
+        void shouldReturn400And403And404() throws Exception {
+            willThrow(new com.wiki4ai.exception.BadRequestException(
+                    "Unknown event_type 'context_overflow'. Allowed values: 'compaction_failed', "
+                            + "'context_usage', 'stuck', 'subagent_failed', 'turn_error'",
+                    "eventType"))
+                    .given(actorHealthService).recordEvent(eq(1L), any(), anyString());
+            mockMvc.perform(post("/api/v1/actors/1/events")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"eventType\":\"context_overflow\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value(
+                            org.hamcrest.Matchers.containsString("Allowed values")));
+
+            willThrow(new AccessDeniedException("You can only report events for actors that you own"))
+                    .given(actorHealthService).recordEvent(eq(1L), any(), anyString());
+            mockMvc.perform(post("/api/v1/actors/1/events")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"eventType\":\"stuck\"}"))
+                    .andExpect(status().isForbidden());
+
+            willThrow(new EntityNotFoundException("Actor not found with id: 99"))
+                    .given(actorHealthService).recordEvent(eq(99L), any(), anyString());
+            mockMvc.perform(post("/api/v1/actors/99/events")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"eventType\":\"stuck\"}"))
+                    .andExpect(status().isNotFound());
+        }
+    }
+
+    @Nested
+    @DisplayName("GET /api/v1/actors/{id}/events a /alerts — čitanie strážnym psom")
+    class ReadActorHealth {
+
+        @Test
+        @DisplayName("200 s logom od najnovšieho a s alertom vrátane odporúčania")
+        void shouldReturnLogAndAlerts() throws Exception {
+            given(actorHealthService.listEvents(eq(1L), eq(0), eq(50)))
+                    .willReturn(List.of(ActorEventDTO.builder().id(2L).actorId(1L)
+                            .eventType("context_usage").pct(91).createdAt(now).build()));
+            mockMvc.perform(get("/api/v1/actors/1/events"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].pct").value(91));
+
+            given(actorHealthService.listAlerts(eq(1L), eq(0), eq(50)))
+                    .willReturn(List.of(ActorAlertDTO.builder().id(7L).actorId(1L)
+                            .ruleKey("compaction_repeated")
+                            .detail("2× compaction_failed za 60 min. Odporúčanie: checkpoint a nová relácia.")
+                            .resolved(false).createdAt(now).build()));
+            mockMvc.perform(get("/api/v1/actors/1/alerts"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].ruleKey").value("compaction_repeated"))
+                    .andExpect(jsonPath("$[0].resolved").value(false))
+                    .andExpect(jsonPath("$[0].createdAtUtc").value(
+                            org.hamcrest.Matchers.endsWith("Z")));
+        }
+
+        @Test
+        @DisplayName("404 pre neznámeho actora na oboch čítaniach")
+        void shouldReturn404ForUnknownActor() throws Exception {
+            willThrow(new EntityNotFoundException("Actor not found with id: 99"))
+                    .given(actorHealthService).listEvents(eq(99L), eq(0), eq(50));
+            mockMvc.perform(get("/api/v1/actors/99/events"))
+                    .andExpect(status().isNotFound());
+
+            willThrow(new EntityNotFoundException("Actor not found with id: 99"))
+                    .given(actorHealthService).listAlerts(eq(99L), eq(0), eq(50));
+            mockMvc.perform(get("/api/v1/actors/99/alerts"))
+                    .andExpect(status().isNotFound());
         }
     }
 

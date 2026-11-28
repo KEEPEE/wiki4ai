@@ -61,6 +61,17 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
     List<Project> findByParentId(Long parentId);
 
     /**
+     * The projects whose owner is this user (WIKI4AI-238: the owner stage of the
+     * approval escalation — an undecided request whose budget ran out becomes the
+     * owner's problem, and the inbox has to find the owner's projects in one
+     * indexed read, not one per project).
+     *
+     * @param ownerId the user id from {@code projects.owner_id}
+     * @return the projects that user owns
+     */
+    List<Project> findByOwnerId(Long ownerId);
+
+    /**
      * Check whether a project has at least one child.
      *
      * @param parentId the parent project id
@@ -135,8 +146,9 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     /**
      * Lock one project row for the duration of the transaction (WIKI4AI-197). Used by
-     * every writer of a document's {@code sort_order}: the position is scoped to the
-     * project, so the project row is the mutex that serialises its list.
+     * every writer of a document's {@code sort_order} and, since the WIKI4AI-244
+     * follow-up, by every writer of an actor's work queue: the positions are scoped to
+     * the project, so the project row is the mutex that serialises its lists.
      *
      * @param id the project id to lock
      * @return the project, or empty when it is gone

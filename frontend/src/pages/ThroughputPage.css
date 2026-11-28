@@ -1,0 +1,84 @@
+/* WIKI4AI-247: the throughput page. Same visual language as MetricsPage —
+   a table of the API's numbers, no decoration that could read as a metric.
+   Token-only (designTokens ratchet: new files must hold 0 hard colors). */
+
+.throughput-page {
+  padding: 1.5rem;
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.throughput-header h1 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.25rem;
+  color: var(--text-primary);
+}
+
+.throughput-subtitle {
+  color: var(--text-secondary);
+  margin: 0 0 1rem;
+}
+
+.throughput-controls {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.throughput-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.throughput-controls input {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--glass-border);
+  border-radius: 6px;
+  background: var(--glass-bg);
+  color: var(--text-primary);
+}
+
+.throughput-hint {
+  color: var(--text-muted);
+}
+
+.throughput-error {
+  color: var(--color-error-text);
+}
+
+.throughput-window {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  margin: 0.25rem 0 0.75rem;
+}
+
+.throughput-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.throughput-table th,
+.throughput-table td {
+  text-align: left;
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.throughput-table th {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+
+.throughput-table tfoot td {
+  font-weight: 600;
+  border-top: 2px solid var(--glass-hairline);
+  border-bottom: none;
+}

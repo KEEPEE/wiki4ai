@@ -122,7 +122,7 @@ describe('UnseenEventsMarker (WIKI4AI-165)', () => {
         return { count: unseenCount, eventIds: [101, 102], lastSeenEventId: 100, newestEventId: 102 };
       }
       if (url.includes('/actors/whoami')) {
-        return { userId: 1, username: 'keepee', actorId: 11, handle: 'ci-agent', kind: 'agent', scopes: [] };
+        return { userId: 1, username: 'deploy', actorId: 11, handle: 'ci-agent', kind: 'agent', scopes: [] };
       }
       return [];
     });
@@ -159,7 +159,7 @@ describe('UnseenEventsMarker (WIKI4AI-165)', () => {
     mockGet.mockImplementation(async (url: string) => {
       if (url.includes('/actors/whoami')) {
         // The dev human session: a legacy JWT has no actor, so there is no inbox.
-        return { userId: 1, username: 'keepee', actorId: null, handle: null, kind: null, scopes: [] };
+        return { userId: 1, username: 'deploy', actorId: null, handle: null, kind: null, scopes: [] };
       }
       if (url.includes('/events')) return eventPage([10, 11]);
       if (url.includes('/work-items')) return [workItem(1), workItem(2)];

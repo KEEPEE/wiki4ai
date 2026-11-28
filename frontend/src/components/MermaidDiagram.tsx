@@ -17,6 +17,7 @@ import { useTheme } from '../theme/useTheme';
 import { DEFAULT_THEME } from '../theme/themes';
 import type { ThemeId } from '../theme/themes';
 import { sanitizeDiagramSvg } from '../utils/svgSanitizer';
+import { escapeMermaidPseudoTags } from '../utils/mermaidLabels';
 import './MermaidDiagram.css';
 
 /**
@@ -190,7 +191,14 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ code, className }) => {
     // WIKI4AI-185: paleta musi byť nastavená pred renderom
     applyMermaidTheme(theme);
 
-    mermaid.render(stableId, code)
+    // WIKI4AI-204: pseudo-tag v labele (`<jwt>`, `<enum>`) Mermaid parsí ako
+    // HTML element a sank ho odhodí — zvyšok labelu sa ticho stratí. Kód sa
+    // upraví až tu, tesne pred odovzdaním Mermaidu: do DB sa nič neprepisuje,
+    // autoritný obsah dokumentu zostáva v backendi. Detaily a dôvody tvaru
+    // escapingu sú v `utils/mermaidLabels.ts`.
+    const source = escapeMermaidPseudoTags(code);
+
+    mermaid.render(stableId, source)
       .then(({ svg: renderedSvg }) => {
         if (!cancelled) {
           // WIKI4AI-84: pin the SVG to its natural pixel size so the CSS can

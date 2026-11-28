@@ -172,7 +172,11 @@ class EffectiveAdminScopeEnforcementIntegrationTest {
         void readOnlyTokenCannotMutate() throws Exception {
             String readOnly = tokenFor(MEMBER, List.of("read"));
 
-            mockMvc.perform(get("/api/v1/tokens")
+            // WIKI4AI-153 moved GET /api/v1/tokens out of the neutral-GET set for an
+            // unbound non-admin token (the inventory rule answers 403 there now), so the
+            // verb-gate probe uses whoami: a GET every authenticated read-scope caller
+            // is served. The ladder itself is unchanged.
+            mockMvc.perform(get("/api/v1/actors/whoami")
                             .header("Authorization", "Bearer " + readOnly))
                     .andExpect(status().isOk());
 

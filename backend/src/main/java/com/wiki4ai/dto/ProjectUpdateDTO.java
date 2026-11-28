@@ -59,4 +59,13 @@ public class ProjectUpdateDTO {
      * Any other value is rejected with 400. The owner is never changed on update.
      */
     private String visibility;
+
+    /**
+     * D-99: strict merge-readiness for this project. Null/absent = no change, which is
+     * what keeps an existing payload that never heard of the field valid.
+     *
+     * <p>The default is false everywhere: the switch only ever makes readiness stricter,
+     * and a project that never opted in must not start failing merges it used to pass.</p>
+     */
+    private Boolean requireUpToDateBase;
 }

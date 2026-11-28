@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { VaultEntry } from '../types/vault';
 // WIKI4AI-87: SVG icons (no emoji — the container has no emoji font)
 import { EyeIcon, EyeOffIcon } from './icons';
+// WIKI4AI-242 (FE): UX hint only — the security gate is the 234 guard on the server.
+import { findNotesSecrets } from '../utils/vaultNotesSecrets';
 import './VaultEntryForm.css';
 
 export interface VaultEntryFormData {
@@ -54,6 +56,10 @@ const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof VaultEntryFormData, string>>>({});
   const [showGroupSuggestions, setShowGroupSuggestions] = useState(false);
+  // WIKI4AI-242: the split suggestion is an expandable panel, opened by a real
+  // button (keyboard-operable, announced). It is guidance — it never blocks the
+  // save and never moves a value into url/groupPath, the two plaintext columns.
+  const [splitHintOpen, setSplitHintOpen] = useState(false);
 
   // WIKI4AI-179: closing the group-suggestion dropdown on blur is delayed 150 ms
   // so a click on a suggestion still lands. That timer is tracked and cancelled
@@ -95,7 +101,13 @@ const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
     } else {
       setFormData(DEFAULT_FORM_DATA);
     }
+    setSplitHintOpen(false);
   }, [entry]);
+
+  // WIKI4AI-242: findings are (kind, position) — the notes value itself never
+  // enters the rendered warning. Recomputed live so the hint disappears as soon
+  // as the user strips the secret-shaped line.
+  const notesFindings = useMemo(() => findNotesSecrets(formData.notes), [formData.notes]);
 
   const validate = (): boolean => {
     const errors: Partial<Record<keyof VaultEntryFormData, string>> = {};
@@ -273,6 +285,51 @@ const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
           rows={3}
           data-testid="vault-form-notes-input"
         />
+        {notesFindings.length > 0 && (
+          <div
+            className="notes-secret-warning"
+            role="status"
+            aria-live="polite"
+            data-testid="vault-notes-secret-warning"
+          >
+            <p className="notes-secret-warning-title">{t('vault.notesSecretWarningTitle')}</p>
+            <ul className="notes-secret-findings">
+              {notesFindings.map((f) => (
+                <li key={f.kind}>
+                  {t('vault.notesSecretFinding', {
+                    kind: t(`vault.secretKind.${f.kind}`),
+                    position: f.position,
+                  })}
+                </li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              className="notes-secret-split-btn"
+              onClick={() => setSplitHintOpen((open) => !open)}
+              aria-expanded={splitHintOpen}
+              aria-controls="vault-notes-split-panel"
+              data-testid="vault-notes-secret-split-button"
+            >
+              {t('vault.notesSecretSplitButton')}
+            </button>
+            {splitHintOpen && (
+              <div className="notes-secret-split-panel" id="vault-notes-split-panel" data-testid="vault-notes-secret-split-panel">
+                <p>{t('vault.notesSecretSplitIntro')}</p>
+                <ol>
+                  <li>{t('vault.notesSecretSplitHow1')}</li>
+                  <li>{t('vault.notesSecretSplitHow2')}</li>
+                  <li>{t('vault.notesSecretSplitHow3')}</li>
+                </ol>
+                <p className="notes-secret-split-never-title">{t('vault.notesSecretSplitNeverTitle')}</p>
+                <ul className="notes-secret-split-never">
+                  <li>{t('vault.notesSecretSplitNever1')}</li>
+                  <li>{t('vault.notesSecretSplitNever2')}</li>
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {error && <p className="form-error">{error}</p>}

@@ -2,6 +2,10 @@
  * Tests for Layout component
  */
 
+import { readFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -23,7 +27,7 @@ vi.mock('../services/apiClient', () => ({
 /** Build a syntactically valid JWT with an `exp` in the future. */
 function makeFakeJwt(expSeconds: number): string {
   const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).replace(/=+$/, '')
-  const payload = btoa(JSON.stringify({ sub: 'keepee', exp: expSeconds })).replace(/=+$/, '')
+  const payload = btoa(JSON.stringify({ sub: 'deploy', exp: expSeconds })).replace(/=+$/, '')
   return `${header}.${payload}.fakesig`
 }
 
@@ -34,7 +38,7 @@ function seedAuthenticatedSession(role: 'ADMIN' | 'USER' = 'ADMIN') {
   localStorage.setItem('wiki4ai_refresh_token', 'fake-refresh')
   localStorage.setItem(
     'wiki4ai_user_info',
-    JSON.stringify({ id: 1, username: 'keepee', email: 'keepee@example.com', role }),
+    JSON.stringify({ id: 1, username: 'deploy', email: 'deploy@example.com', role }),
   )
 }
 
@@ -188,7 +192,7 @@ describe('Layout', () => {
       renderLayout()
 
       const avatar = await screen.findByTestId('user-menu-avatar')
-      expect(avatar).toHaveTextContent('K') // "keepee" → "K"
+      expect(avatar).toHaveTextContent('D') // "deploy" → "D"
 
       // The old debug-styled cluster is gone.
       expect(screen.queryByTestId('nav-vault')).not.toBeInTheDocument()
@@ -423,5 +427,105 @@ describe('Layout — shell a11y (WIKI4AI-195, DIZ-4 items 4, 8, 11)', () => {
     renderLayout()
     const form = await screen.findByTestId('global-search-form')
     expect(form.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  })
+})
+
+/**
+ * WIKI4AI-205 — kotva nesmie zobraziť nadpis pod sticky navbarom.
+ *
+ * Čo sa MERIA: jsdom nemá layoutový engine, takže skutočný pixelový posun
+ * scrollu tu zmerať nie je možné (doložené v MR, test sa nefinguje). Meria sa
+ * preto väzba, ktorá ten posun určuje — dve nezávislé časti, ktoré spolu
+ * dávajú „offset kotvy = výška baru“, a to bez jedinej hardcodovanej výšky:
+ *
+ *   1. `Layout.css` deklaruje offset kotvy na koreňovom scrolleri a jeho
+ *      hodnota je ODVODENÁ od `--w4a-nav-height`. CSS sa číta parsovaním
+ *      cez CSSOM (nie regex po vlastnom texte), takže test zlyhá, ak
+ *      deklarácia zmizne, presunie sa alebo sa prepíše na pevnú dĺžku.
+ *   2. `Layout.tsx` píše do `--w4a-nav-height` skutočne nameranú výšku
+ *      `main > header` a sleduje jej zmenu. Teda offset nie je konštanta —
+ *      presne to, čomu sa karta vyhýba (výška baru sa mení s breakpointmi).
+ *
+ * Posledná časť drží aj invariantu sticky baru a `.main-content`
+ * bez `padding-top` (inak sa vráti duplicitný scroll — pozri Layout.css).
+ */
+describe('WIKI4AI-205 — offset kotvy voči sticky navbaru', () => {
+  const here = dirname(fileURLToPath(import.meta.url))
+
+  /** Reálne CSS parsované CSSOM-om jsdomu — testuje pravidlá, nie text. */
+  function parsedRules(...segments: string[]): CSSStyleRule[] {
+    const style = document.createElement('style')
+    style.textContent = readFileSync(join(here, '..', ...segments), 'utf8')
+    document.head.appendChild(style)
+    const rules = Array.from((style.sheet as CSSStyleSheet).cssRules) as CSSStyleRule[]
+    style.remove()
+    return rules
+  }
+
+  const ruleFor = (rules: CSSStyleRule[], selector: string): CSSStyleRule => {
+    const found = rules.find((rule) => rule.selectorText === selector)
+    expect(found, `chýba pravidlo \`${selector}\``).toBeTruthy()
+    return found as CSSStyleRule
+  }
+
+  it('koreňový scroller posúva zarovnanie kotvy o nameranú výšku baru', () => {
+    const html = ruleFor(parsedRules('components', 'Layout.css'), 'html')
+    const offset = html.style.getPropertyValue('scroll-padding-top')
+
+    expect(offset, 'offset kotvy musí byť deklarovaný').not.toBe('')
+    expect(offset, 'hodnota sa odvíja od meranej výšky, nie od čísla').toMatch(
+      /var\(\s*--w4a-nav-height/,
+    )
+
+    /* Pevná dĺžka mimo var() je presne tá chyba, ktorú karta zakazuje: výška
+       baru sa mení s breakpointmi (1200 / 900 px, flex-wrap), konštanta by sa
+       rozšla s realitou. Fallback vnútri var() je 0px = správanie pred fixom,
+       nie hádané číslo (napr. 64 px). */
+    expect(offset.replace(/var\([^()]*\)/g, ''), 'žiadna hardcodovaná dĺžka').not.toMatch(
+      /\d+(?:px|rem|em|vh)\b/,
+    )
+    expect(offset, 'fallback je nulový offset, nie odhad výšky').toMatch(/,\s*0px\s*\)/)
+  })
+
+  it('--w4a-nav-height je nameraná výška baru a sleduje jej zmenu', async () => {
+    /* jsdom má offsetHeight 0 — stub dokáže, že Layout píše SKUTOČNÚ nameranú
+       hodnotu a že jej nasleduje zmenu (resize), teda offset kotvy drží krok
+       s barom. Hodnoty 137 / 96 sú vstup merania, nie očakávaný offset. */
+    let measured = 137
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get: () => measured,
+    })
+    try {
+      renderLayout()
+      await screen.findByTestId('skip-link')
+      expect(document.documentElement.style.getPropertyValue('--w4a-nav-height')).toBe('137px')
+
+      measured = 96
+      window.dispatchEvent(new Event('resize'))
+      await waitFor(() =>
+        expect(document.documentElement.style.getPropertyValue('--w4a-nav-height')).toBe('96px'),
+      )
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'offsetHeight', descriptor)
+      } else {
+        delete (HTMLElement.prototype as unknown as { offsetHeight?: unknown }).offsetHeight
+      }
+    }
+  })
+
+  it('sticky správanie baru a zero padding-top obsahu ostávajú (bez regresie)', () => {
+    const rules = parsedRules('components', 'Layout.css')
+    const nav = ruleFor(rules, '.navbar')
+    expect(nav.style.getPropertyValue('position'), 'bar musí ostať sticky').toBe('sticky')
+    expect(nav.style.getPropertyValue('top'), 'sticky offset od vršku').toBe('0px')
+    expect(nav.style.getPropertyValue('z-index'), 'bar musí ostať nad obsahom').toBe('30')
+
+    /* `.main-content` nesmie dostať padding-top — posun by vrátil duplicitný
+       scroll a rozhádal by calc(100vh - var(--w4a-nav-height)). */
+    const main = ruleFor(rules, '.main-content')
+    expect(main.style.getPropertyValue('padding-top'), 'obsah nesmie mať padding-top').toBe('0px')
   })
 })

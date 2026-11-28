@@ -7,6 +7,10 @@ import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import com.wiki4ai.util.Times;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+
 
 /**
  * Data Transfer Object describing an API token WITHOUT its secret (WIKI4AI-135).
@@ -55,4 +59,49 @@ public class ApiTokenDTO {
      * clear-text JWT. Lets the UI explain why an old token cannot be revoked.
      */
     private boolean hashed;
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code expiresAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getExpiresAtUtc() {
+        return Times.utc(this.expiresAt);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code revokedAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getRevokedAtUtc() {
+        return Times.utc(this.revokedAt);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code lastUsedAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getLastUsedAtUtc() {
+        return Times.utc(this.lastUsedAt);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code createdAt}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getCreatedAtUtc() {
+        return Times.utc(this.createdAt);
+    }
+
 }

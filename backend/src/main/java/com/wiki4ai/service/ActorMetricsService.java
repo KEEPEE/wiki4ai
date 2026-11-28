@@ -108,6 +108,10 @@ public class ActorMetricsService {
     private final WorkItemEventRepository workItemEventRepository;
     private final UserRepository userRepository;
     private final RequestActorResolver requestActorResolver;
+    /**
+     * WIKI4AI-141: the "ADMIN sees all actors' metrics" branch — see the call site.
+     */
+    private final EffectiveAdmin effectiveAdmin;
 
     /**
      * Not a source of numbers — the one collaborator that answers "is there such a
@@ -200,7 +204,10 @@ public class ActorMetricsService {
 
         User user = resolveUser(username);
         Long ownActorId = requestActorResolver.currentAttributionActorId(username);
-        boolean seesAll = user != null && user.getRole() == Role.ADMIN;
+        // WIKI4AI-141: reading other actors' performance data through the ADMIN branch
+        // is an authorization decision — the role counts only on a credential that may
+        // carry it. An agent reading its own actor's metrics is untouched.
+        boolean seesAll = effectiveAdmin.mayActAsAdmin(user);
         if (!seesAll && ownActorId == null) {
             throw new AccessDeniedException(
                     "Actor metrics are per-actor performance data. You may read your own actor's"

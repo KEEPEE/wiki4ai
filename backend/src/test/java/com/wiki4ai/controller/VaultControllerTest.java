@@ -63,6 +63,14 @@ class VaultControllerTest {
     @MockBean
     private VaultImportService importService;
 
+    // WIKI4AI-264: the controller grew a collaborator (the read audit). This class stubs
+    // the Authentication with getDetails() == null — a human session — so the audit path
+    // is never reached here; the mock only has to exist for the context to load. The
+    // agent-token half of the rule is covered by VaultAgentScopeIntegrationTest, which
+    // runs the real filter chain.
+    @MockBean
+    private com.wiki4ai.service.VaultReadAuditService readAuditService;
+
     private static final Long TEST_USER_ID = 1L;
     private static final String TEST_USERNAME = "testuser";
 

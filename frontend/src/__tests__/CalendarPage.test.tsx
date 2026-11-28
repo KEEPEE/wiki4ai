@@ -126,7 +126,8 @@ describe('CalendarPage (WIKI4AI-97)', () => {
       expect(screen.getByText(label, { exact: true })).toBeInTheDocument()
     }
     // The grid renders a full set of day cells (5 or 6 weeks × 7 days);
-    // each cell is role="button" (nested event pills are buttons too).
+    // each cell owns a real day-number button (ARIA fix: no div[role=button]
+    // wrappers — pills and "+N more" are sibling buttons, never nested).
     const grid = screen.getByTestId('cal-grid')
     expect(within(grid).getAllByRole('button').length).toBeGreaterThanOrEqual(35)
   })
@@ -216,8 +217,13 @@ describe('CalendarPage (WIKI4AI-97)', () => {
     renderCalendar()
     await screen.findByTestId('cal-event-pill-11')
 
+    // ARIA fix: the create action is the day-number button, not the whole
+    // cell (the cell used to be a div[role=button] wrapping the pills).
     const todayISO = toISO(new Date())
-    await user.click(screen.getByTestId(`cal-cell-${todayISO}`))
+    const dayBtn = screen.getByTestId(`cal-day-create-${todayISO}`)
+    expect(dayBtn.tagName).toBe('BUTTON')
+    expect(dayBtn.getAttribute('aria-label')?.length ?? 0).toBeGreaterThan(0)
+    await user.click(dayBtn)
 
     expect(await screen.findByTestId('event-form-modal')).toBeInTheDocument()
     expect(screen.getByTestId('event-form-date')).toHaveValue(todayISO)
@@ -494,5 +500,237 @@ describe('CalendarPage week view (WIKI4AI-110)', () => {
     expect(await screen.findByTestId('cal-grid')).toBeInTheDocument()
     expect(screen.queryByTestId('cal-week-grid')).not.toBeInTheDocument()
     expect(screen.getByTestId('cal-view-toggle-month')).toHaveAttribute('aria-pressed', 'true')
+  })
+})
+
+// ── WIKI4AI-104: month-view day overflow ("+N more") ────────────────────────
+
+describe('CalendarPage month overflow — "+N more" (WIKI4AI-104)', () => {
+  const todayISO = toISO(new Date())
+
+  /** Five events on today: the cell shows 3 pills, so 2 hide behind "+2 more". */
+  function fiveEvents() {
+    return [1, 2, 3, 4, 5].map((n) =>
+      makeEvent({
+        id: 100 + n,
+        title: `Event ${n}`,
+        eventDate: todayISO,
+        startTime: `${String(8 + n).padStart(2, '0')}:00`,
+        endTime: `${String(9 + n).padStart(2, '0')}:00`,
+      }),
+    )
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockFetchEventTypes.mockResolvedValue(TYPES)
+    mockFetchEvents.mockResolvedValue(fiveEvents())
+  })
+
+  it('a day without overflow has no "+N more" control at all', async () => {
+    mockFetchEvents.mockResolvedValue(fiveEvents().slice(0, 3))
+    renderCalendar()
+    await screen.findByTestId('cal-event-pill-101')
+
+    expect(screen.queryByTestId(`cal-more-${todayISO}`)).not.toBeInTheDocument()
+  })
+
+  it('"+N more" is a real button: focusable, with an accessible name naming the day', async () => {
+    renderCalendar()
+    const more = await screen.findByTestId(`cal-more-${todayISO}`)
+
+    // A native <button>, not a styled <span> — that is what makes it focusable
+    // and what gives Enter/Space activation for free.
+    expect(more.tagName).toBe('BUTTON')
+    expect(more).toHaveAttribute('type', 'button')
+    expect((more as HTMLElement).tabIndex).toBe(0)
+
+    // The accessible name carries the count AND the day, so a screen-reader
+    // user hears which day the hidden events belong to.
+    const name = more.getAttribute('aria-label') ?? ''
+    expect(name).toMatch(/\+2/)
+    expect(name.length).toBeGreaterThan(0)
+    expect(
+      screen.getByRole('button', { name: (accName) => accName === name }),
+    ).toBe(more)
+  })
+
+  it('Enter and Space on the focused "+N more" open the day dialog', async () => {
+    const user = userEvent.setup()
+    renderCalendar()
+    const more = await screen.findByTestId(`cal-more-${todayISO}`)
+
+    more.focus()
+    expect(document.activeElement).toBe(more)
+    await user.keyboard('{Enter}')
+
+    const dialog = await screen.findByTestId('cal-day-list')
+    expect(dialog).toHaveAttribute('role', 'dialog')
+    expect(dialog).toHaveAttribute('aria-modal', 'true')
+    // aria-labelledby points at the visible title, and the title names the day.
+    const labelledBy = dialog.getAttribute('aria-labelledby') ?? ''
+    const title = document.getElementById(labelledBy)
+    expect(title).not.toBeNull()
+    expect(title?.textContent).toContain(String(new Date().getDate()))
+
+    await user.click(screen.getByTestId('cal-day-list-close'))
+    await screen.findByTestId('cal-grid')
+    expect(screen.queryByTestId('cal-day-list')).not.toBeInTheDocument()
+
+    // Space activates it too (native button behaviour).
+    more.focus()
+    expect(document.activeElement).toBe(more)
+    await user.keyboard(' ')
+    expect(await screen.findByTestId('cal-day-list')).toBeInTheDocument()
+  })
+
+  it('clicking "+N more" lists every event of the day, including the hidden ones', async () => {
+    const user = userEvent.setup()
+    renderCalendar()
+    await screen.findByTestId('cal-event-pill-101')
+
+    // Only 3 of the 5 events are pills in the cell.
+    expect(screen.queryByTestId('cal-event-pill-104')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cal-event-pill-105')).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId(`cal-more-${todayISO}`))
+
+    const list = await screen.findByTestId('cal-day-list-items')
+    // All five events are listed — the two that had no pill in the cell too.
+    for (const id of [101, 102, 103, 104, 105]) {
+      const row = within(list).getByTestId(`cal-day-list-row-${id}`)
+      expect(within(row).getByText(`Event ${id - 100}`)).toBeInTheDocument()
+    }
+    // The cell click still means "create"; "+N more" must not open the form.
+    expect(screen.queryByTestId('event-form-modal')).not.toBeInTheDocument()
+  })
+
+  it('a day-dialog row opens the detail modal, from which edit and delete work', async () => {
+    const user = userEvent.setup()
+    mockFetchEventTypes.mockResolvedValue(TYPES)
+    renderCalendar()
+    await user.click(await screen.findByTestId(`cal-more-${todayISO}`))
+
+    // The 4th event had no pill at all before this fix — now it is reachable.
+    await user.click(await screen.findByTestId('cal-day-list-row-104'))
+    const detail = await screen.findByTestId('event-detail')
+    expect(within(detail).getByTestId('cal-detail-time').textContent).toBe('12:00 – 13:00')
+    expect(screen.getByTestId('cal-detail-edit')).toBeInTheDocument()
+    expect(screen.getByTestId('cal-detail-delete')).toBeInTheDocument()
+
+    await user.click(screen.getByTestId('cal-detail-edit'))
+    const form = await screen.findByTestId('event-form-modal')
+    expect(within(form).getByTestId('event-form-date')).toHaveValue(todayISO)
+    expect(within(form).getByTestId('event-form-start-time')).toHaveValue('12:00')
+  })
+
+  it('deleting an event from the day dialog refreshes the list', async () => {
+    const user = userEvent.setup()
+    const remaining = fiveEvents().filter((e) => e.id !== 104)
+    // First load carries all five; after the delete the page refetches and 104 is gone.
+    mockFetchEvents.mockResolvedValueOnce(fiveEvents()).mockResolvedValue(remaining)
+    vi.mocked(calendarApi.deleteEvent).mockResolvedValue(undefined)
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    renderCalendar()
+    await user.click(await screen.findByTestId(`cal-more-${todayISO}`))
+    await user.click(await screen.findByTestId('cal-day-list-row-104'))
+    await user.click(await screen.findByTestId('cal-detail-delete'))
+
+    await waitFor(() => expect(calendarApi.deleteEvent).toHaveBeenCalledWith(104))
+    // The detail closes, the day dialog stays open and no longer lists it.
+    expect(screen.queryByTestId('event-detail')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('cal-day-list-row-104')).not.toBeInTheDocument()
+    expect(screen.getByTestId('cal-day-list-row-105')).toBeInTheDocument()
+    confirmSpy.mockRestore()
+  })
+
+  it('Escape closes the day dialog (aria-modal without dismissal is a defect)', async () => {
+    const user = userEvent.setup()
+    renderCalendar()
+    await user.click(await screen.findByTestId(`cal-more-${todayISO}`))
+    expect(await screen.findByTestId('cal-day-list')).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByTestId('cal-day-list')).not.toBeInTheDocument()
+  })
+
+  it('Enter on an event pill inside a day cell opens the detail, not the create form', async () => {
+    /* WIKI4AI-104 guard: the day cell used to be a div[role=button] that hijacked
+       every Enter/Space bubbling out of it — and it called preventDefault, so
+       the nested <button>'s own activation never ran. (The wrapper is gone now —
+       the cell is a plain container — but the keyboard contract stays.) A keydown
+       aimed at a pill must belong to the pill. */
+    const user = userEvent.setup()
+    renderCalendar()
+    const pill = await screen.findByTestId('cal-event-pill-101')
+
+    pill.focus()
+    expect(document.activeElement).toBe(pill)
+    await user.keyboard('{Enter}')
+
+    expect(await screen.findByTestId('event-detail')).toBeInTheDocument()
+    expect(screen.queryByTestId('event-form-modal')).not.toBeInTheDocument()
+  })
+})
+
+// ── ARIA nesting guard — parked finding from the !113/!114 a11y work ───────
+//
+// The month cells, the week all-day cells and the hour slots used to be
+// div[role=button] wrappers containing real <button> pills (and the
+// WIKI4AI-104 "+N more"). That is an invalid ARIA structure: assistive tech
+// cannot reach the nested controls reliably and keyboard behaviour becomes
+// unpredictable. RATCHET — zero tolerance: if this goes red, give every
+// action its own real control; never "fix" it by allowing a nesting.
+
+describe('CalendarPage ARIA nesting guard', () => {
+  const INTERACTIVE =
+    'button, a[href], input, select, textarea, [role="button"], [tabindex]:not([tabindex="-1"])'
+
+  const label = (el: HTMLElement) =>
+    el.getAttribute('data-testid') ?? `${el.tagName.toLowerCase()}.${String(el.className)}`
+
+  function expectNoNestedControls(root: HTMLElement) {
+    const controls = Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"]'))
+    expect(controls.length).toBeGreaterThan(0) // the guard must actually see controls
+    for (const control of controls) {
+      const nested = control.querySelector<HTMLElement>(INTERACTIVE)
+      expect(nested, `${label(control)} wraps interactive ${nested ? label(nested) : ''}`).toBeNull()
+    }
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockFetchEventTypes.mockResolvedValue(TYPES)
+    mockFetchEvents.mockResolvedValue([
+      makeEvent({ id: 11, title: 'Team sync', eventDate: toISO(new Date()) }),
+      makeEvent({
+        id: 12,
+        title: 'Deploy window',
+        eventDate: toISO(new Date()),
+        startTime: '14:00:00',
+        endTime: '15:00:00',
+      }),
+    ])
+  })
+
+  it('month view: no interactive element wraps another and no fake role=button remains', async () => {
+    renderCalendar()
+    await screen.findByTestId('cal-event-pill-11')
+
+    expectNoNestedControls(document.body)
+    expect(document.querySelectorAll('[role="button"]').length).toBe(0)
+  })
+
+  it('week view: no interactive element wraps another and no fake role=button remains', async () => {
+    const user = userEvent.setup()
+    renderCalendar()
+    await screen.findByTestId('cal-event-pill-11')
+
+    await user.click(screen.getByTestId('cal-view-toggle-week'))
+    await screen.findByTestId('cal-week')
+
+    expectNoNestedControls(document.body)
+    expect(document.querySelectorAll('[role="button"]').length).toBe(0)
   })
 })

@@ -34,11 +34,13 @@ interface OneTimeToken {
 
 /**
  * WIKI4AI-138: scopes offered when creating a token. They mirror the backend's
- * allowed set (`read`, `write`, `admin`) and its default (`read` + `write`).
+ * allowed set (`read`, `write`, `admin`, the narrowed `admin:resources` since
+ * WIKI4AI-140, and `vault:write` — create/update vault entries) and its default
+ * (`read` + `write`).
  * They are always sent as an array — the backend rejects a string with a JSON
  * parse error (500).
  */
-const TOKEN_SCOPE_OPTIONS = ['read', 'write', 'admin'] as const;
+const TOKEN_SCOPE_OPTIONS = ['read', 'write', 'admin', 'admin:resources', 'vault:write'] as const;
 const DEFAULT_TOKEN_SCOPES: string[] = ['read', 'write'];
 
 interface UserProfile {

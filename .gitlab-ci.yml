@@ -12,11 +12,11 @@ variables:
   DOCKER_TLS_CERTDIR: "/certs"
   DOCKER_CERT_PATH: "$DOCKER_TLS_CERTDIR/client"
   DOCKER_TLS_VERIFY: 1
-  IMAGE_REGISTRY: git.keepee.duckdns.org/services/wiki4ai
+  IMAGE_REGISTRY: git.example.com/services/wiki4ai
   # WIKI4AI-52: deploy target is the real dev instance (.219, dockge stack wiki4ai).
   # Production .4 is NEVER touched by the pipeline — explicit user decision only.
-  SERVER_IP: "192.168.77.219"
-  SERVER_USER: "keepee"
+  SERVER_IP: "192.0.2.219"
+  SERVER_USER: "deploy"
   BACKEND_IMAGE_NAME: "backend"
   FRONTEND_IMAGE_NAME: "frontend"
   MCP_IMAGE_NAME: "mcp"
@@ -141,7 +141,7 @@ build-embedding:
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
 
-# ── Deploy to dev server 192.168.77.219 (dockge stack wiki4ai) ────────────────
+# ── Deploy to dev server 192.0.2.219 (dockge stack wiki4ai) ────────────────
 # WIKI4AI-52: the pipeline previously deployed to .177, where no wiki4ai stack
 # runs. The real dev instance is the dockge stack on .219 — this job now:
 #   1. backs up /mnt/data/docker/dockge/stacks/wiki4ai/compose.yaml,
@@ -204,11 +204,11 @@ deploy-to-server:
     # Backup the compose file before re-pointing image tags (rollback aid)
     - $DEPLOY_SSH "cp /mnt/data/docker/dockge/stacks/wiki4ai/compose.yaml /mnt/data/docker/dockge/stacks/wiki4ai/compose.yaml.bak-pipeline"
     # Re-point the four built services to the commit SHA; db + other entries untouched
-    - $DEPLOY_SSH "sed -i -E 's#(git\.keepee\.duckdns\.org/services/wiki4ai/(backend|frontend|mcp|embedding):)[A-Za-z0-9._-]+#\1${CI_COMMIT_SHORT_SHA}#g' /mnt/data/docker/dockge/stacks/wiki4ai/compose.yaml"
+    - $DEPLOY_SSH "sed -i -E 's#(git\.example\.com/services/wiki4ai/(backend|frontend|mcp|embedding):)[A-Za-z0-9._-]+#\1${CI_COMMIT_SHORT_SHA}#g' /mnt/data/docker/dockge/stacks/wiki4ai/compose.yaml"
     - $DEPLOY_SSH "grep -E 'image:' /mnt/data/docker/dockge/stacks/wiki4ai/compose.yaml"
     # Login to the GitLab registry on .219 and pull the four new images
     - echo "Logging into GitLab registry on ${SERVER_IP}..."
-    - $DEPLOY_SSH "docker login -u ${CI_REGISTRY_USER} -p ${CI_REGISTRY_PASSWORD} git.keepee.duckdns.org"
+    - $DEPLOY_SSH "docker login -u ${CI_REGISTRY_USER} -p ${CI_REGISTRY_PASSWORD} git.example.com"
     - $DEPLOY_SSH "docker pull ${IMAGE_REGISTRY}/${BACKEND_IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}"
     - $DEPLOY_SSH "docker pull ${IMAGE_REGISTRY}/${FRONTEND_IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}"
     - $DEPLOY_SSH "docker pull ${IMAGE_REGISTRY}/${MCP_IMAGE_NAME}:${CI_COMMIT_SHORT_SHA}"

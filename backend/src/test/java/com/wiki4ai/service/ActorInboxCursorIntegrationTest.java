@@ -3,6 +3,7 @@ package com.wiki4ai.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wiki4ai.config.JwtAuthenticationFilter.ApiTokenAuthenticationDetails;
+import com.wiki4ai.dto.InboxItemDTO;
 import com.wiki4ai.dto.ProjectCreateDTO;
 import com.wiki4ai.model.Actor;
 import com.wiki4ai.model.Project;
@@ -83,9 +84,41 @@ class ActorInboxCursorIntegrationTest {
     private static final String AGENT_HANDLE = "wi152c-agent";
     private static final String STRANGER_HANDLE = "wi152c-stranger-agent";
 
-    /** The decoded shape, asserted on the cursor the API hands out. */
+    /**
+     * The decoded shape, asserted on the cursor the API hands out: one position per stream,
+     * in the order the service emits them.
+     * <p>
+     * WIKI4AI-230: the trailing positions are what this service EMITS; what it ACCEPTS is
+     * looser, and {@code CursorBackwardsCompatible} is the test that keeps that promise.
+     * <p>
+     * WIKI4AI-246 changed how the pattern is built, and that is the lesson rather than the
+     * extra position. It used to spell the streams out by hand; when the sixth arrived, the
+     * spelled-out pattern failed four tests whose subject was not the sixth stream at all.
+     * A guard over the cursor is a guard over the <em>set</em> of streams, so the pattern is
+     * assembled from {@link InboxItemDTO}'s own constants: it fails when a stream is added
+     * or removed, and it never again fails for a reason its test has nothing to do with.
+     * <p>
+     * WIKI4AI-251 MR2 is that guard firing the way it was built to: the seventh stream,
+     * {@code window_closing}, and this list is the one place that had to grow. Every test
+     * in this class kept its subject; none of them is about a closing window.
+     * <p>
+     * WIKI4AI-151 is the guard firing a second time: the eighth stream, {@code vault},
+     * and again this list is the only place here that had to grow.
+     * <p>
+     * WIKI4AI-269 is the guard firing a third time: the ninth stream,
+     * {@code question_answered}, and this list is again the only place here that had to
+     * grow — none of these tests is about an answered question.
+     */
+    private static final List<String> STREAM_ORDER = List.of(
+            InboxItemDTO.STREAM_ITEM, InboxItemDTO.STREAM_COMMENT, InboxItemDTO.STREAM_MENTION,
+            InboxItemDTO.STREAM_RELEASED, InboxItemDTO.STREAM_EVENTS,
+            InboxItemDTO.STREAM_ESCALATION, InboxItemDTO.STREAM_WINDOW_CLOSING,
+            InboxItemDTO.STREAM_VAULT, InboxItemDTO.STREAM_QUESTION_ANSWERED);
+
     private static final Pattern CURSOR_SHAPE = Pattern.compile(
-            "^item:(0|[1-9][0-9]*),comment:(0|[1-9][0-9]*),mention:(0|[1-9][0-9]*),released:(0|[1-9][0-9]*)$");
+            STREAM_ORDER.stream()
+                    .map(stream -> stream + ":(0|[1-9][0-9]*)")
+                    .collect(java.util.stream.Collectors.joining(",")));
 
     @Autowired
     private MockMvc mockMvc;
@@ -286,6 +319,24 @@ class ActorInboxCursorIntegrationTest {
     }
 
     /**
+     * The rows of one stream.
+     * <p>
+     * WIKI4AI-216 writes a {@code status} comment for every state change, and a test that
+     * walks an item to {@code claimed} changes its state more than once. A test about one
+     * stream therefore has to say which of the streams on the page it means — the page is
+     * no longer one row per item.
+     */
+    private List<JsonNode> ofStream(JsonNode inbox, String stream) {
+        List<JsonNode> only = new ArrayList<>();
+        itemsOf(inbox).forEach(node -> {
+            if (stream.equals(node.get("stream").asText())) {
+                only.add(node);
+            }
+        });
+        return only;
+    }
+
+    /**
      * Bodies of the items that have one — an entry of the 'item' stream carries a title, and
      * the DTO omits a null body rather than sending one.
      */
@@ -322,6 +373,41 @@ class ActorInboxCursorIntegrationTest {
             positions.put(pair[0], Long.parseLong(pair[1]));
         }
         return positions;
+    }
+
+    /**
+     * WIKI4AI-230: adding a stream must not invalidate cursors already in the wild.
+     *
+     * <p>An agent that is mid-pagination holds a cursor from the previous deployment. If
+     * the new service answered it with a 400, the upgrade would break every running agent
+     * at the moment it shipped, and the failure would look like the agent did something
+     * wrong. The fifth position is therefore optional on the way in and means 0 — which
+     * re-reads that one stream from its start. Late is acceptable; lost is not.
+     */
+    @Nested
+    @DisplayName("kurzor zostáva spätne kompatibilný (WIKI4AI-230)")
+    class CursorBackwardsCompatible {
+
+        @Test
+        @DisplayName("štvorpozíčný kurzor z pred piatym prúdom sa prijme a posunie sa o jednu pozíciu")
+        void fourPositionCursorIsStillAccepted() throws Exception {
+            String legacy = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    "item:0,comment:0,mention:0,released:0".getBytes(StandardCharsets.UTF_8));
+
+            JsonNode page = readInbox(legacy);
+
+            assertThat(page.get("nextCursor").isNull()).isFalse();
+            Map<String, Long> advanced = positionsOf(page.get("nextCursor").asText());
+            assertThat(advanced).containsOnlyKeys(STREAM_ORDER);
+        }
+
+        @Test
+        @DisplayName("päťpozíčný kurzor sa prijme tiež — rovnaký tvar, čo service sama emituje")
+        void fivePositionCursorIsAccepted() throws Exception {
+            String current = readInbox(null).get("nextCursor").asText();
+
+            assertThat(readInbox(current).get("nextCursor").isNull()).isFalse();
+        }
     }
 
     // ── AC 152: the cursor does what a cursor is for ──────────────────────────
@@ -422,9 +508,13 @@ class ActorInboxCursorIntegrationTest {
             Long secondItem = createClaimedItem("WI152C second item");
 
             JsonNode page = readInbox(cursor);
-            assertThat(itemsOf(page)).hasSize(1);
-            assertThat(page.get("items").get(0).get("stream").asText()).isEqualTo("item");
-            assertThat(page.get("items").get(0).get("title").asText()).isEqualTo("WI152C second item");
+            // WIKI4AI-216: the backlog → ready step of createClaimedItem now leaves a
+            // status comment behind as well, so the page carries the item and that
+            // comment. WIKI4AI-249 adds the 'ready → claimed' entry of the claim on
+            // top of it. The subject here is the item stream arriving exactly once.
+            assertThat(ofStream(page, "item")).hasSize(1);
+            assertThat(ofStream(page, "comment")).hasSize(2);
+            assertThat(ofStream(page, "item").get(0).get("title").asText()).isEqualTo("WI152C second item");
 
             assertThat(itemsOf(readInbox(page.get("nextCursor").asText()))).isEmpty();
         }
@@ -446,7 +536,7 @@ class ActorInboxCursorIntegrationTest {
 
             assertThat(firstPositions)
                     .as("one position per stream, nothing else")
-                    .containsOnlyKeys("item", "comment", "mention", "released");
+                    .containsOnlyKeys(STREAM_ORDER);
             assertThat(firstPositions.get("item")).isEqualTo(id);
             assertThat(firstPositions.get("comment")).isPositive();
 
@@ -500,7 +590,12 @@ class ActorInboxCursorIntegrationTest {
 
             assertThat(advanced.get("item")).isEqualTo(another);
             assertThat(advanced.get("mention")).isEqualTo(positions.get("mention"));
-            assertThat(titlesOf(second)).containsExactly("WI152C another");
+            // WIKI4AI-216: the item arrives in the item stream and its backlog → ready
+            // step arrives in the comment stream, both under the same title. Only the
+            // first row is this test's subject — that the item position advanced while
+            // the mention position did not.
+            assertThat(ofStream(second, "item").stream()
+                    .map(node -> node.get("title").asText())).containsExactly("WI152C another");
         }
     }
 
@@ -609,8 +704,8 @@ class ActorInboxCursorIntegrationTest {
         }
 
         @Test
-        @DisplayName("what it actually is: four numbers in a fixed order, Base64URL")
-        void cursorIsFourNumbersInAFixedOrder() throws Exception {
+        @DisplayName("what it actually is: one number per stream in a fixed order, Base64URL")
+        void cursorNamesEveryStreamInAFixedOrder() throws Exception {
             Long id = createClaimedItem("WI152C shape");
             postComment(id, "shape proof");
 
@@ -618,10 +713,14 @@ class ActorInboxCursorIntegrationTest {
             String decoded = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
 
             assertThat(decoded).matches(CURSOR_SHAPE);
+            // Built from the same list the shape is built from, so this asserts the order and
+            // the values at once: a stream emitted out of order, or a position missing, fails
+            // here rather than in a test about something else.
             assertThat(decoded)
                     .as("plain numbers: no timestamp, no id of an item, no object graph")
-                    .isEqualTo("item:" + id + ",comment:" + positionsOf(cursor).get("comment")
-                            + ",mention:0,released:0");
+                    .isEqualTo(STREAM_ORDER.stream()
+                            .map(stream -> stream + ":" + positionsOf(cursor).get(stream))
+                            .collect(java.util.stream.Collectors.joining(",")));
         }
 
         @Test
@@ -639,7 +738,7 @@ class ActorInboxCursorIntegrationTest {
                     .doesNotContain("T")
                     .doesNotContain("-")
                     .doesNotContain(".")
-                    .matches("^(item|comment|mention|released):\\d+(,(item|comment|mention|released):\\d+){3}$");
+                    .matches(CURSOR_SHAPE);
             assertThat(positionsOf(cursor).get("item")).isEqualTo(id);
         }
     }

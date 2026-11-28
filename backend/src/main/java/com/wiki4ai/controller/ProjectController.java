@@ -34,6 +34,7 @@ import java.util.List;
 public class ProjectController {
 
     private final ProjectService projectService;
+    private final com.wiki4ai.service.WorkItemCommentService workItemCommentService;
 
     /**
      * Get the current authenticated username from SecurityContext.
@@ -77,6 +78,36 @@ public class ProjectController {
     public ResponseEntity<ProjectDTO> getProject(
             @Parameter(description = "Slug projektu") @PathVariable String slug) {
         return ResponseEntity.ok(projectService.getProjectBySlug(slug, getCurrentUsername()));
+    }
+
+    @Operation(summary = "Otázky projektu", description = "Vráti otázky (komentáre kindu `question`) tohto projektu. Default vráti len otvorené — teda tie, na ktoré nikto neodpovedal rozhodnutím s `answers_question_id`. Radené: blokujúce prvé, potom podľa najbližšieho termínu, potom najstaršie. (WIKI4AI-246) Metrika čakania (WIKI4AI-238): každá riadka má `waitingMs` — čas čakania v ms od vytvorenia otázky po `createdAt` odpovedného rozhodnutia, alebo po okamih čítania, ak odpoveď ešte neprišla (riadka stále čaká; uplynutý deadline nič nerozhoduje, len mení, komu sa povie). Oba konce sú UTC, výsledok je trvanie bez zóny, škálované na 0.")
+    @ApiResponse(responseCode = "200", description = "Zoznam otázok")
+    @ApiResponse(responseCode = "400", description = "Neplatná hodnota parametra state")
+    @ApiResponse(responseCode = "404", description = "Projekt neexistuje alebo ho volateľ nevidí")
+    @GetMapping("/{slug}/questions")
+    public ResponseEntity<java.util.List<com.wiki4ai.dto.ProjectQuestionDTO>> listProjectQuestions(
+            @Parameter(description = "Slug projektu") @PathVariable String slug,
+            @Parameter(description = "open (default) | answered | all")
+            @RequestParam(name = "state", defaultValue = "open") String state) {
+        // Visibility is the project service's rule, not a new one: if the caller cannot
+        // see the project, they cannot see what it is waiting for.
+        com.wiki4ai.dto.ProjectDTO project = projectService.getProjectBySlug(slug, getCurrentUsername());
+        return ResponseEntity.ok(workItemCommentService.listProjectQuestions(project.getId(), state));
+    }
+
+    @Operation(summary = "Žiadosti o schválenie v projekte", description = "Vráti žiadosti (komentáre kindu `approval_request`) tohto projektu aj s ich odvodeným stavom — teda prehľad „čaká na rozhodnutie“ pre žiadosti o zmenu hostiteľa. Default vráti len `pending` (čakajúce); `decided` vráti schválené/zamietnuté s auditom rozhodnutia, `all` oboje. Radené: čakajúce prvé, potom najstaršie. Rozhoduje sa dverami `POST /work-items/{id}/approvals/{requestId}/decision` (WIKI4AI-240); tento endpoint je aditívny read model karty WIKI4AI-238. Metrika čakania (WIKI4AI-238): každá riadka má `waitingMs` — čas čakania v ms od vytvorenia žiadosti po `createdAt` rozhodovacieho komentára, alebo po okamih čítania, ak rozhodnutie ešte neprišlo (riadka stále čaká; uplynutý deadline nič nerozhoduje, len mení, komu sa povie). Oba konce sú UTC, výsledok je trvanie bez zóny, škálované na 0.")
+    @ApiResponse(responseCode = "200", description = "Zoznam žiadostí o schválenie")
+    @ApiResponse(responseCode = "400", description = "Neplatná hodnota parametra state")
+    @ApiResponse(responseCode = "404", description = "Projekt neexistuje alebo ho volateľ nevidí")
+    @GetMapping("/{slug}/approvals")
+    public ResponseEntity<java.util.List<com.wiki4ai.dto.ProjectApprovalDTO>> listProjectApprovals(
+            @Parameter(description = "Slug projektu") @PathVariable String slug,
+            @Parameter(description = "pending (default) | decided | all")
+            @RequestParam(name = "state", defaultValue = "pending") String state) {
+        // Same visibility rule as the questions list right above: if the caller cannot
+        // see the project, they cannot see what it is waiting for.
+        com.wiki4ai.dto.ProjectDTO project = projectService.getProjectBySlug(slug, getCurrentUsername());
+        return ResponseEntity.ok(workItemCommentService.listProjectApprovals(project.getId(), state));
     }
 
     @Operation(summary = "Strom podprojektov", description = "Vráti vnoorený strom podprojektov (všetky úrovne, max hĺbka 5) pre zadaný projekt. Každý uzol obsahuje id, name, slug, parentSlug, depth, hasChildren a documentCount. Súkromné podprojekty sú v strome neviditeľné pre ne-vlastníkov.")

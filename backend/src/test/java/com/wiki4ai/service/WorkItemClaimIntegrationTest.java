@@ -341,6 +341,129 @@ class WorkItemClaimIntegrationTest {
         }
     }
 
+    // ── WIKI4AI-249: the claim writes its own thread entry ────────────────────
+
+    @Nested
+    @DisplayName("Status comment of a claim (WIKI4AI-249)")
+    class ClaimWritesStatusComment {
+
+        /** The {@code status} comments of an item, oldest first, as stored. */
+        private List<JsonNode> statusComments(Long itemId) throws Exception {
+            MvcResult result = mockMvc.perform(get("/api/v1/work-items/" + itemId + "/comments"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            JsonNode page = objectMapper.readTree(
+                    result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+            List<JsonNode> out = new java.util.ArrayList<>();
+            for (JsonNode comment : page.get("content")) {
+                if (WorkItemCommentContract.KIND_STATUS.equals(comment.get("kind").asText())) {
+                    out.add(comment);
+                }
+            }
+            return out;
+        }
+
+        @Test
+        @DisplayName("a successful claim appends a 'ready → claimed' comment authored by the claimant")
+        void successfulClaimWritesStatusComment() throws Exception {
+            Long id = createItem("Claimed card", publicProjectId, null);
+            moveToReady(id);
+            authenticate(OWNER, agentActorId);
+
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/claim"))
+                    .andExpect(status().isOk());
+
+            List<JsonNode> comments = statusComments(id);
+            JsonNode claimComment = comments.get(comments.size() - 1);
+            assertThat(claimComment.get("payload").get("from_status").asText())
+                    .isEqualTo(WorkItem.STATUS_READY);
+            assertThat(claimComment.get("payload").get("to_status").asText())
+                    .isEqualTo(WorkItem.STATUS_CLAIMED);
+            assertThat(claimComment.get("authorActorId").asLong())
+                    .as("the comment belongs to the actor that won the claim, not to the system")
+                    .isEqualTo(agentActorId);
+            assertThat(claimComment.get("body").asText())
+                    .contains(WorkItem.STATUS_READY)
+                    .contains(WorkItem.STATUS_CLAIMED);
+            assertThat(claimComment.get("payload").get("changed_by_actor_id").asLong())
+                    .isEqualTo(agentActorId);
+        }
+
+        @Test
+        @DisplayName("a claim that is refused (409) leaves no comment behind")
+        void refusedClaimWritesNoComment() throws Exception {
+            Long id = createItem("One comment only", publicProjectId, null);
+            moveToReady(id);
+            authenticate(OWNER, agentActorId);
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/claim"))
+                    .andExpect(status().isOk());
+            int afterWinningClaim = statusComments(id).size();
+
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/claim"))
+                    .andExpect(status().isConflict());
+
+            assertThat(statusComments(id))
+                    .as("the thread records claims that happened, not attempts")
+                    .hasSize(afterWinningClaim);
+        }
+
+        @Test
+        @DisplayName("the claim comment names the real lease end — the same instant the response grants")
+        void claimCommentCarriesTheRealLeaseExpiryUtc() throws Exception {
+            Long id = createItem("Lease in the thread", publicProjectId, null);
+            moveToReady(id);
+            authenticate(OWNER, agentActorId);
+
+            MvcResult claim = mockMvc.perform(post("/api/v1/work-items/" + id + "/claim"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            JsonNode response = objectMapper.readTree(
+                    claim.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+
+            List<JsonNode> comments = statusComments(id);
+            assertThat(comments)
+                    .as("one claim, one status comment — the lease key rides the payload, it adds no second entry")
+                    .hasSize(2); // moveToReady wrote 'backlog → ready'; the claim wrote 'ready → claimed'
+            JsonNode claimComment = comments.get(comments.size() - 1);
+            String leaseUtc = claimComment.get("payload")
+                    .get(WorkItemStatusCommentService.LEASE_EXPIRES_AT_UTC_FIELD).asText();
+
+            // Same source as the lease itself: the response's UTC twin of leaseExpiresAt,
+            // which the server computed from wiki4ai.work-items.lease-minutes at claim
+            // time. A hardcoded constant could not equal it; a recomputed guess could
+            // drift from the row the lease actually lives in.
+            assertThat(leaseUtc)
+                    .as("the thread and the response must not disagree about the lease")
+                    .isEqualTo(response.get("leaseExpiresAtUtc").asText());
+            assertThat(leaseUtc).as("ISO 8601 with 'Z', never a naive instant").endsWith("Z");
+            assertThat(java.time.Instant.parse(leaseUtc))
+                    .as("a real lease ahead of now, not a fixed wall-clock constant")
+                    .isAfter(java.time.Instant.now())
+                    .isBefore(java.time.Instant.now().plus(2, java.time.temporal.ChronoUnit.HOURS));
+        }
+
+        @Test
+        @DisplayName("status comments written before the claim keep their exact stored shape")
+        void olderStatusCommentsStayByteIdentical() throws Exception {
+            Long id = createItem("Unchanged neighbours", publicProjectId, null);
+            moveToReady(id); // the 216 update path writes a status comment
+            String before = statusComments(id).get(0).toString();
+
+            authenticate(OWNER, agentActorId);
+            mockMvc.perform(post("/api/v1/work-items/" + id + "/claim"))
+                    .andExpect(status().isOk());
+
+            List<JsonNode> after = statusComments(id);
+            assertThat(after).hasSize(2);
+            assertThat(after.get(0).toString())
+                    .as("GET /comments is byte-identical for pre-existing status comments")
+                    .isEqualTo(before);
+            assertThat(after.get(0).get("payload").has(WorkItemStatusCommentService.LEASE_EXPIRES_AT_UTC_FIELD))
+                    .as("the lease key belongs to the claim comment only — 216 comments keep their keys")
+                    .isFalse();
+        }
+    }
+
     // ── AC of WIKI4AI-141 ─────────────────────────────────────────────────────
 
     @Nested

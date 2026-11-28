@@ -1,0 +1,87 @@
+/* WIKI4AI-237: dependency graph of the queue screen. Colors come only from
+   design tokens (designTokens ratchet: 0 hard colors); no literal durations
+   (motionTokens); focus is the global ring, never `outline: none`.
+   Blocked vs free nodes differ by SHAPE (octagon vs rounded rect), stroke
+   dash and a warning glyph — never by color alone (WCAG 1.4.1). */
+
+.queue-graph {
+  overflow-x: auto;
+}
+
+.queue-graph-legend {
+  margin: 0 0 var(--space-2, 0.5rem);
+  color: var(--text-muted);
+  font-size: 0.9em;
+}
+
+.queue-graph-svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.queue-graph-shape {
+  fill: var(--glass-bg);
+  stroke: var(--glass-border);
+  stroke-width: 1.5;
+}
+
+.queue-graph-node {
+  cursor: pointer;
+}
+
+.queue-graph-node-blocked .queue-graph-shape {
+  stroke: var(--secondary);
+  stroke-dasharray: 6 4;
+}
+
+.queue-graph-node-active .queue-graph-shape,
+.queue-graph-node:focus-visible .queue-graph-shape {
+  stroke: var(--focus-ring-color, var(--primary));
+  stroke-width: 2.5;
+}
+
+/* Focus must survive the SVG: a hard ring on the group plus the heavier
+   stroke above as fallback where outline on SVG is unreliable. */
+.queue-graph-node:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.queue-graph-edge {
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+}
+
+.queue-graph-edge-active {
+  stroke: var(--primary);
+  stroke-width: 3;
+}
+
+.queue-graph-arrow {
+  fill: var(--text-muted);
+}
+
+.queue-graph-title {
+  fill: var(--text-primary);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.queue-graph-sub {
+  fill: var(--text-muted);
+  font-size: 11px;
+}
+
+/* The text form of the graph: for assistive tech, not painted on screen. */
+.queue-graph-edges-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  list-style: none;
+}

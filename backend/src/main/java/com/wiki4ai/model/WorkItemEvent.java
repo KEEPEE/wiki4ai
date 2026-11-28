@@ -81,6 +81,21 @@ public class WorkItemEvent {
     /** The holder renewed its lease. {@code fromStatus} and {@code toStatus} are the same. */
     public static final String EVENT_LEASE_EXTENDED = "lease_extended";
 
+    /**
+     * WIKI4AI-214: the lease of the named actor is about to pass its TTL. Recorded by the
+     * sweep, not by a request, and recorded <b>once per lease window</b>: a sweep that runs
+     * every minute must not put the same warning in the same inbox sixty times.
+     *
+     * <p>The event exists because the alternative was observed in production on 2026-11-18:
+     * a reaper took three items from agents that were still working on them, and the agents
+     * learned about it an hour later, from another agent's comment. A lease that expires
+     * silently is a claim the holder believes it still has.</p>
+     *
+     * <p>{@code actorId} is the current holder — the only actor this warning is about, and
+     * the one who can still act on it by renewing.</p>
+     */
+    public static final String EVENT_LEASE_EXPIRING = "lease_expiring";
+
     /** The reaper released a lease whose TTL had passed. Automatic: no request caused it. */
     public static final String EVENT_LEASE_EXPIRED = "lease_expired";
 
@@ -89,6 +104,107 @@ public class WorkItemEvent {
 
     /** The item was deleted. No successor state: {@code toStatus} is null. */
     public static final String EVENT_DELETED = "deleted";
+
+    /**
+     * WIKI4AI-230: the CI of a mirrored change reached a terminal state. Recorded only on
+     * the transition into a terminal state, so a mirror that repeats {@code success} does
+     * not produce a queue of identical events.
+     */
+    public static final String EVENT_CI_FINISHED = "ci_finished";
+
+    /**
+     * WIKI4AI-230: a change was registered for the first time, so a review is now owed on
+     * it. Recorded on creation only — re-registering the same natural key is not a new
+     * request for review.
+     */
+    public static final String EVENT_REVIEW_REQUESTED = "review_requested";
+
+    /**
+     * WIKI4AI-230 part 5b: a review verdict turned one change mergeable — its CI is
+     * green, nothing conflicts, its dependencies are met and a verdict cleared it.
+     *
+     * <p>The constant did not exist while a verdict could not name the change it judges
+     * ({@code change_id} on the review contract): a gate that guessed that link would
+     * tell an agent a change may merge when nothing approved it. It is recorded only on
+     * the flip from not-ready to ready, so a re-review does not refill the inbox with
+     * the same fact.
+     */
+    public static final String EVENT_READY_TO_MERGE = "ready_to_merge";
+
+    /**
+     * WIKI4AI-220: this item's declared touches overlap with another item the
+     * project is actively working on (claimed or running). Recorded on both items,
+     * each addressed to its holder, so both holders see the same fact in their
+     * events stream — the card's acceptance is that neither learns about a shared
+     * file only when the merge conflicts.
+     */
+    public static final String EVENT_OVERLAP = "overlap";
+
+    /**
+     * WIKI4AI-237 §3: a field of the item was edited — title, body, priority, labels,
+     * touches, external reference or parent. Recorded for every edit that actually
+     * changed a value, with the acting actor in {@code actor_id} and the changed field
+     * names, the short scalar before/after pairs and the caller's reason in the payload.
+     *
+     * <p>This kind supersedes the sentence "an update that changes only the title, the
+     * body or the labels records nothing" that WIKI4AI-145 wrote into this table's
+     * vocabulary. 145 was right about what the table is — a timeline, not a changelog of
+     * prose — and wrong about what the card needs: a human editing the stack must be
+     * traceable ("kto, kedy, čo, prečo") even when no state moved. The distinction that
+     * survives is in the payload: a state change carries {@code from_status}/{@code
+     * to_status}, an edit carries field names and holds no status pair.
+     *
+     * <p>An edit that sends a field its item already holds changes nothing and records
+     * nothing: the audit answers what became different, not what was sent.
+     */
+    public static final String EVENT_FIELDS_CHANGED = "fields_changed";
+
+    /**
+     * WIKI4AI-237 §4: somebody with stack-management rights tried to retire an item that
+     * an agent is holding. The retirement itself was refused — 409
+     * {@code CANCEL_REQUIRES_RELEASE} — and this row is the card's guarantee that the
+     * refusal is not silent: the holder is named in {@code actor_id} and reads the attempt
+     * in its events stream, with the reason the retirement was asked for.
+     *
+     * <p>It is the only event row in this table that describes a change that did not
+     * happen, and it is written in its own transaction for exactly that reason: the
+     * request's transaction is rolled back by the 409, so a row written inside it would
+     * disappear with it. See {@code WorkItemCancelNoticeService}.
+     */
+    public static final String EVENT_CANCEL_REQUESTED = "cancel_requested";
+
+    /**
+     * WIKI4AI-237 follow-up: the external-tracker binding of the item was released
+     * through {@code PUT /work-items/{id}} with {@code clearExternalRef=true}.
+     * Recorded only when a binding actually existed — an unbind of an unbound item
+     * changed nothing, and this table records facts, not requests. The reference
+     * that was cut lives in the payload ({@code released_ref}): "which link was
+     * removed" is the whole point of the row, and it is what lets a wrong unbind
+     * be undone by re-binding the very same ref.
+     */
+    public static final String EVENT_EXTERNAL_UNBOUND = "external_unbound";
+
+    /**
+     * WIKI4AI-268: a native {@code dependsOn} edge was removed through
+     * {@code DELETE /api/v1/work-items/{id}/dependencies/{dependsOnId}}.
+     *
+     * <p>WIKI4AI-236 built the gate as a read and never wrote an event when an edge
+     * was added or removed — the timeline could not answer "who opened this gate, and
+     * who closed it again". The deadlock incident behind this card (a slice depending
+     * on its own epic, the epic waiting on its slices) was debugged from the item
+     * bodies alone because the edge's whole life was invisible. This row is the
+     * removal half of that record: the edge is named in the payload
+     * ({@code depends_on_item_id}, plus its title when the target still exists), the
+     * acting actor in {@code actor_id}, and neither status column is set — removing a
+     * dependency moves no state.</p>
+     *
+     * <p>Recorded only when an edge actually existed: an idempotent no-op would pad
+     * the timeline with rows describing nothing, the same rule {@code external_unbound}
+     * follows. (The endpoint answers 404 for a missing edge, so today a no-op never
+     * reaches the write at all; the rule is stated because it is the rule, not because
+     * the path can currently reach it.)</p>
+     */
+    public static final String EVENT_DEPENDENCY_REMOVED = "dependency_removed";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

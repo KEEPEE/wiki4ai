@@ -201,3 +201,67 @@
     width: 100%;
   }
 }
+
+/* ── WIKI4AI-242: notes secret warning ──────────────────
+   Warning colors come only from the warning tokens — no raw colors here
+   (designTokens ratchet). The split button keeps a >= 24x24 CSS px target
+   (WCAG 2.5.8) and never removes its focus outline. */
+
+.notes-secret-warning {
+  margin-top: 0.5rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--color-warning-border);
+  background: var(--color-warning-bg);
+  border-radius: 8px;
+}
+
+.notes-secret-warning-title {
+  margin: 0 0 0.375rem;
+  color: var(--color-warning-text);
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+.notes-secret-findings {
+  margin: 0 0 0.625rem;
+  padding-left: 1.25rem;
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+}
+
+.notes-secret-split-btn {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0.375rem 0.875rem;
+  border-radius: 8px;
+  border: 1px solid var(--color-warning-border);
+  background: transparent;
+  color: var(--color-warning-text);
+  font-weight: 600;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.notes-secret-split-panel {
+  margin-top: 0.625rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--color-warning-border);
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+.notes-secret-split-panel ol,
+.notes-secret-split-panel ul {
+  margin: 0.25rem 0 0.5rem;
+  padding-left: 1.25rem;
+}
+
+.notes-secret-split-never-title {
+  margin: 0.5rem 0 0.125rem;
+  color: var(--color-warning-text);
+  font-weight: 600;
+}
+
+.notes-secret-split-never li {
+  color: var(--error);
+}

@@ -1,5 +1,6 @@
 package com.wiki4ai.dto;
 
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -53,4 +54,32 @@ public class ActorCreateDTO {
     /** 'active' (default) | 'paused' | 'archived'. */
     @Size(max = 16, message = "Status must be at most 16 characters")
     private String status;
+
+    // ── Runtime profile (WIKI4AI-224) ─────────────────────────────────────────
+    // All optional: an actor registered before V39 and a caller sending the old body
+    // are both valid actors. `harnessType` has no pattern and no allowed-value list —
+    // the vocabulary of harnesses is not closed.
+
+    /** What hosts this agent. Free-form. */
+    @Size(max = 64, message = "Harness type must be at most 64 characters")
+    private String harnessType;
+
+    /** Where this agent answers from. At most 512 characters. */
+    @Size(max = 512, message = "Endpoint must be at most 512 characters")
+    private String endpoint;
+
+    /** Which model this agent drives. */
+    @Size(max = 128, message = "Model must be at most 128 characters")
+    private String model;
+
+    /** Context window in tokens. Absent means "not stated" — it is not 0. */
+    private Integer contextWindow;
+
+    /** How much concurrent work it can hold. Absent means 1. */
+    @Min(value = 1, message = "Capacity must be at least 1")
+    private Integer capacity;
+
+    /** Opaque reference to the live session of that environment. At most 128 characters. */
+    @Size(max = 128, message = "Session reference must be at most 128 characters")
+    private String sessionRef;
 }

@@ -13,6 +13,7 @@ import com.wiki4ai.model.Role;
 import com.wiki4ai.model.User;
 import com.wiki4ai.repository.ActorRepository;
 import com.wiki4ai.repository.ProjectActorRepository;
+import com.wiki4ai.repository.ProjectPermissionRepository;
 import com.wiki4ai.repository.ProjectRepository;
 import com.wiki4ai.repository.UserRepository;
 import jakarta.persistence.EntityNotFoundException;
@@ -64,6 +65,9 @@ class ProjectActorServiceTest {
     private ProjectRepository projectRepository;
 
     @Autowired
+    private ProjectPermissionRepository projectPermissionRepository;
+
+    @Autowired
     private ActorRepository actorRepository;
 
     @Autowired
@@ -76,6 +80,14 @@ class ProjectActorServiceTest {
     @BeforeEach
     void setUp() {
         // Clean up state from previous tests (the H2 "testdb" is shared across contexts).
+        //
+        // The order is the whole point. project_permissions has a real FK to projects,
+        // and other test classes leave permission rows behind in the same database.
+        // Deleting projects first therefore fails with a referential integrity
+        // violation on a row this class never created — which is why this class was
+        // red in three pipelines and green in the ones where the classes happened to
+        // run in the other order. Dependents go first, always.
+        projectPermissionRepository.deleteAll();
         projectActorRepository.deleteAll();
         projectRepository.deleteAll();
         actorRepository.deleteAll();

@@ -14,18 +14,20 @@
  *   - and the claim secret the API still returns (WIKI4AI-177) is not rendered.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import WorkItemDetailPage from '../pages/WorkItemDetailPage';
 
 vi.mock('../services/apiClient', () => ({
   apiGet: vi.fn(),
+  apiPost: vi.fn(),
 }));
 
-import { apiGet } from '../services/apiClient';
+import { apiGet, apiPost } from '../services/apiClient';
 
 const mockGet = vi.mocked(apiGet);
+const mockPost = vi.mocked(apiPost);
 
 /** 64 characters, the shape of a real lease token; an obviously fake body. */
 const FAKE_CLAIM_TOKEN =
@@ -108,6 +110,38 @@ const COMMENTS = [
     body: 'Ship the new index behind a flag.',
     payload: { what: 'flagged rollout', why: 'rollback safety', applies_to: 'search sidecar' },
     createdAt: '2026-01-01T12:10:00Z',
+  },
+  // WIKI4AI-217: a retracted comment — still in the list and the audit, shown
+  // struck-through with its reason.
+  {
+    id: 707,
+    workItemId: 42,
+    authorActorId: 11,
+    kind: 'note',
+    body: 'watchdog write test',
+    payload: null,
+    createdAt: '2026-01-01T12:15:00Z',
+    retracted: true,
+    retractedBy: 708,
+    retractionReason: 'written to the wrong item by mistake',
+  },
+  // WIKI4AI-240: a structured request for a host change, awaiting a decision.
+  {
+    id: 709,
+    workItemId: 42,
+    authorActorId: 11,
+    kind: 'approval_request',
+    body: 'Potrebujem povoliť /dev/kvm na runneri.',
+    payload: {
+      host: 'gpu-box-01 (192.0.2.219)',
+      command: 'modprobe kvm && modprobe kvm_amd (credential: vault entry 74)',
+      reason: 'runner needs /dev/kvm for the emulator job',
+      risk: 'a wrong module name fails the modprobe and changes nothing',
+      rollback: 'rmmod kvm_amd; revert the udev rule the command adds',
+      verification: 'ls -l /dev/kvm exists; emulator smoke test passes',
+    },
+    createdAt: '2026-01-01T12:20:00Z',
+    approvalStatus: 'pending',
   },
 ];
 
@@ -192,6 +226,22 @@ describe('WorkItemDetailPage (WIKI4AI-162)', () => {
     expect(screen.getByTestId('wi-comment-704')).toHaveTextContent('Index rebuilt on staging');
     expect(screen.getByTestId('wi-comment-704')).toHaveAttribute('data-kind', 'result');
     expect(screen.getByTestId('wi-comment-706')).toHaveTextContent('rollback safety');
+  });
+
+  it('a retracted comment stays in the list, struck-through, with its reason (WIKI4AI-217)', async () => {
+    renderDetail();
+    const retracted = await screen.findByTestId('wi-comment-707');
+    // The audit keeps it: the original text is still rendered, never rewritten.
+    expect(retracted).toHaveTextContent('watchdog write test');
+    expect(retracted).toHaveClass('wi-comment-retracted');
+    expect(retracted).toHaveAttribute('data-retracted', 'true');
+    // The reason is shown next to it.
+    expect(screen.getByTestId('wi-comment-retraction-707')).toHaveTextContent(
+      'written to the wrong item by mistake',
+    );
+    // A plain comment carries no retraction marker at all.
+    expect(screen.getByTestId('wi-comment-705')).not.toHaveAttribute('data-retracted');
+    expect(screen.queryByTestId('wi-comment-retraction-705')).not.toBeInTheDocument();
   });
 
   it('handoff card shows what / where / who from the payload', async () => {
@@ -325,5 +375,45 @@ describe('WorkItemDetailPage (WIKI4AI-162)', () => {
     await waitFor(() => expect(screen.getByTestId('wi-not-found')).toBeInTheDocument());
     const urls = mockGet.mock.calls.map((call) => call[0] as string);
     expect(urls.some((u) => u.includes('/work-items'))).toBe(false);
+  });
+
+  it('WIKI4AI-240: the approval card shows the six fields and Approve/Deny while pending', async () => {
+    renderDetail();
+    const card = await screen.findByTestId('wi-approval-709');
+    expect(card).toHaveAttribute('data-status', 'pending');
+    // The card's fields are rendered BY NAME — a decision must be possible from the record.
+    expect(screen.getByTestId('wi-approval-709-host')).toHaveTextContent('gpu-box-01');
+    expect(screen.getByTestId('wi-approval-709-command')).toHaveTextContent('modprobe kvm');
+    expect(screen.getByTestId('wi-approval-709-risk')).toBeInTheDocument();
+    expect(screen.getByTestId('wi-approval-709-rollback')).toHaveTextContent('rmmod kvm_amd');
+    expect(screen.getByTestId('wi-approval-709-verification')).toBeInTheDocument();
+    // No secret values are rendered beyond what the payload carries (vault reference only).
+    expect(card).toHaveTextContent('vault entry 74');
+
+    // Buttons exist and are disabled until a reason is given — an audit without a
+    // reason is no audit.
+    const approve = screen.getByTestId('wi-approval-approve-709');
+    const deny = screen.getByTestId('wi-approval-deny-709');
+    expect(approve).toBeDisabled();
+    expect(deny).toBeDisabled();
+    fireEvent.change(screen.getByTestId('wi-approval-reason-709'), {
+      target: { value: 'kvm je potrebné, rollback je bezpečný' },
+    });
+    expect(approve).toBeEnabled();
+  });
+
+  it('WIKI4AI-240: Approve POSTs the decision to the approvals endpoint', async () => {
+    mockPost.mockResolvedValue(undefined);
+    renderDetail();
+    await screen.findByTestId('wi-approval-709');
+    fireEvent.change(screen.getByTestId('wi-approval-reason-709'), {
+      target: { value: 'ok' },
+    });
+    fireEvent.click(screen.getByTestId('wi-approval-approve-709'));
+
+    await waitFor(() => expect(mockPost).toHaveBeenCalled());
+    const [url, body] = mockPost.mock.calls[0] as unknown as [string, Record<string, string>];
+    expect(url).toContain('/api/v1/work-items/42/approvals/709/decision');
+    expect(body).toEqual({ decision: 'approve', reason: 'ok' });
   });
 });

@@ -11,6 +11,17 @@
  *   - live vs released comes from the row's own `releasedAt`,
  *   - release is `POST /reservations/{id}/release`, and because the backend is
  *     idempotent a second click must be a no-op, not an error.
+ *
+ * WIKI4AI-260 adds the schedule half, and the same rule holds there:
+ *   - the state badge and the next flips are rendered from
+ *     `GET /resources/{key}/schedule/next` — the badge shows the API's `state` and
+ *     the flip shows its `atLocal`, the page computes no schedule of its own,
+ *   - the window editor PUTs the whole window (days/from/to/tz), the override form
+ *     POSTs one absolute window with a required `mode`,
+ *   - the actions editor PUTs BOTH edges always (PUT replaces them), and an invalid
+ *     payload (MAC / host+cmd / http(s) url) never reaches the server,
+ *   - the results table renders the adapter reports verbatim,
+ *   - the editors exist only for ADMIN users — the backend answers 403 to the rest.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -27,10 +38,18 @@ vi.mock('../services/apiClient', () => ({
   getRedirectFromUrl: vi.fn(() => null),
 }));
 
-import { apiGet, apiPost } from '../services/apiClient';
+// The page gates the schedule editors on the signed-in user's role, exactly as the
+// backend gates the writes. The role is mutable so one file covers both sides.
+const authState = vi.hoisted(() => ({ role: 'ADMIN' as 'ADMIN' | 'USER' }));
+vi.mock('../contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { role: authState.role } }),
+}));
+
+import { apiGet, apiPost, apiPut } from '../services/apiClient';
 
 const mockGet = vi.mocked(apiGet);
 const mockPost = vi.mocked(apiPost);
+const mockPut = vi.mocked(apiPut);
 
 const minutesFromNow = (minutes: number) =>
   new Date(Date.now() + minutes * 60_000).toISOString();
@@ -94,23 +113,118 @@ function renderPage() {
   );
 }
 
+// ── WIKI4AI-260 fixtures: the schedule endpoints, shaped like the backend DTOs ──
+
+let scheduleEdits: Record<string, unknown>;
+let scheduleFailures: Record<string, boolean>;
+let actionsState: Record<string, object>;
+let resultsState: Record<string, unknown[]>;
+
+function scheduleFixture(key: string) {
+  return {
+    resourceKey: key,
+    configured: true,
+    days: 'Mon-Fri',
+    from: '07:20',
+    to: '21:30',
+    tz: 'Europe/Bratislava',
+    at: '2026-11-24T10:00:00',
+    state: 'available',
+    inWindow: true,
+    scheduledOff: false,
+    reason: null,
+    activeOverride: null,
+    transitions: [
+      {
+        at: '2026-11-24T20:30:00Z',
+        kind: 'close',
+        source: 'schedule',
+        atLocal: '2026-11-24 21:30',
+        note: null,
+      },
+      {
+        at: '2026-11-25T06:20:00Z',
+        kind: 'open',
+        source: 'schedule',
+        atLocal: '2026-11-25 07:20',
+        note: null,
+      },
+    ],
+    ...(scheduleEdits[key] ?? {}),
+  };
+}
+
+function actionsFixture(key: string) {
+  return {
+    resourceId: 1,
+    resourceKey: key,
+    onStart: {
+      id: 10,
+      resourceId: 1,
+      resourceKey: key,
+      direction: 'on_start',
+      kind: 'wol',
+      payload: { mac: 'AA:BB:CC:DD:EE:FF' },
+      createdAt: null,
+      updatedAt: null,
+    },
+    onStop: null,
+    ...actionsState[key],
+  };
+}
+
+function resultFixture(id: number, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    resourceId: 1,
+    resourceKey: 'gpu',
+    action: 'on_start',
+    kind: 'wol',
+    at: '2026-11-24T06:20:00Z',
+    status: 'ok',
+    detail: 'magic packet sent',
+    adapter: 'mac-mini-adapter',
+    createdAt: '2026-11-24T06:20:03',
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  authState.role = 'ADMIN';
   reservations = {
     gpu: [reservation(900), reservation(901, { releasedAt: '2026-09-26T10:00:00' })],
     'empty-quota': [],
   };
+  scheduleEdits = {};
+  scheduleFailures = {};
+  actionsState = {};
+  resultsState = { gpu: [resultFixture(500)] };
 
   mockGet.mockImplementation(async (url: string) => {
     if (url.includes('/reservations')) {
       const key = decodeURIComponent(url.split('/resources/')[1].split('/')[0]);
       return reservations[key] ?? [];
     }
+    if (url.includes('/schedule/next')) {
+      const key = decodeURIComponent(url.split('/resources/')[1].split('/')[0]);
+      if (scheduleFailures[key]) throw new Error('schedule read failed');
+      return scheduleFixture(key);
+    }
+    if (url.includes('/action-results')) {
+      const key = decodeURIComponent(url.split('/resources/')[1].split('/')[0]);
+      return resultsState[key] ?? [];
+    }
+    if (url.includes('/actions')) {
+      const key = decodeURIComponent(url.split('/resources/')[1].split('/')[0]);
+      return actionsFixture(key);
+    }
     if (url.startsWith('/api/v1/resources')) return RESOURCES;
     return [];
   });
 
   mockPost.mockImplementation(async () => undefined);
+  mockPut.mockImplementation(async () => undefined);
 });
 
 afterEach(() => {
@@ -202,5 +316,135 @@ describe('ResourcesPage (WIKI4AI-164)', () => {
     await waitFor(() => expect(screen.getByTestId('reservation-row-903')).toBeInTheDocument());
 
     expect(screen.getByTestId('reservation-ttl-903')).toHaveTextContent('no deadline');
+  });
+});
+
+describe('ResourcesPage schedule panels (WIKI4AI-260)', () => {
+  it('renders the state badge and the next flips straight from schedule/next', async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('transitions-gpu')).toBeInTheDocument());
+
+    // The badge shows the API's `state`, the flips show the API's `atLocal` —
+    // the page computes no schedule of its own.
+    expect(screen.getByTestId('schedule-panel-gpu')).toHaveTextContent('in window (available)');
+    const flips = screen.getByTestId('transitions-gpu');
+    expect(flips).toHaveTextContent('2026-11-24 21:30');
+    expect(flips).toHaveTextContent('2026-11-25 07:20');
+  });
+
+  it('labels a scheduled_off resource as planned, never as measured offline', async () => {
+    scheduleEdits.gpu = { state: 'scheduled_off', inWindow: false, scheduledOff: true };
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('schedule-panel-gpu')).toBeInTheDocument());
+
+    expect(screen.getByTestId('schedule-panel-gpu')).toHaveTextContent('scheduled off');
+  });
+
+  it('prefills the window editor from the API and PUTs the whole window on save', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('window-save-gpu')).toBeEnabled());
+
+    // Prefill: the form mirrors the server's window, not a guess.
+    expect(screen.getByTestId('window-days-gpu')).toHaveValue('Mon-Fri');
+    expect(screen.getByTestId('window-from-gpu')).toHaveValue('07:20');
+    expect(screen.getByTestId('window-to-gpu')).toHaveValue('21:30');
+    expect(screen.getByTestId('window-tz-gpu')).toHaveValue('Europe/Bratislava');
+
+    await user.clear(screen.getByTestId('window-days-gpu'));
+    await user.type(screen.getByTestId('window-days-gpu'), 'Mon,Tue,Wed,Thu,Fri');
+    await user.click(screen.getByTestId('window-save-gpu'));
+
+    // PUT is a whole replacement: every field the form shows travels, always.
+    await waitFor(() => expect(mockPut).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/resources/gpu/availability'),
+      { days: 'Mon,Tue,Wed,Thu,Fri', from: '07:20', to: '21:30', tz: 'Europe/Bratislava' },
+    ));
+  });
+
+  it('POSTs an override with the required mode and a naive end — wall clock in the resource zone', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('override-editor-gpu')).toBeInTheDocument());
+
+    // An override without an end is not an exception: the button stays disabled.
+    expect(screen.getByTestId('override-save-gpu')).toBeDisabled();
+
+    await user.selectOptions(screen.getByTestId('override-mode-gpu'), 'off');
+    await user.type(screen.getByTestId('override-to-gpu'), '2026-11-25T06:00');
+    await user.type(screen.getByTestId('override-note-gpu'), 'backup');
+    await user.click(screen.getByTestId('override-save-gpu'));
+
+    // Naive date-time, no offset: the backend reads it in the resource's zone.
+    await waitFor(() => expect(mockPost).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/resources/gpu/override'),
+      { mode: 'off', to: '2026-11-25T06:00', note: 'backup' },
+    ));
+  });
+
+  it('PUTs both action edges always and keeps an invalid payload out of the network', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('action-start-gpu-kind')).toBeInTheDocument());
+
+    // The declared WoL MAC is prefilled from GET /actions.
+    expect(screen.getByTestId('action-start-gpu-mac')).toHaveValue('AA:BB:CC:DD:EE:FF');
+
+    // A typo'd MAC must not reach the server — the backend's own regex, mirrored.
+    await user.clear(screen.getByTestId('action-start-gpu-mac'));
+    await user.type(screen.getByTestId('action-start-gpu-mac'), 'ZZ:BB');
+    await user.click(screen.getByTestId('actions-save-gpu'));
+    expect(screen.getByTestId('actions-local-error-gpu')).toBeInTheDocument();
+    expect(mockPut).not.toHaveBeenCalledWith(
+      expect.stringContaining('/actions'),
+      expect.anything(),
+    );
+
+    // Fixed: the PUT carries BOTH edges — the undeclared one as null, because PUT
+    // replaces them and an omitted edge would be a silent removal the owner did not ask for.
+    await user.clear(screen.getByTestId('action-start-gpu-mac'));
+    await user.type(screen.getByTestId('action-start-gpu-mac'), 'AA:BB:CC:DD:EE:01');
+    await user.click(screen.getByTestId('actions-save-gpu'));
+    await waitFor(() => expect(mockPut).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/resources/gpu/actions'),
+      { onStart: { kind: 'wol', payload: { mac: 'AA:BB:CC:DD:EE:01' } }, onStop: null },
+    ));
+  });
+
+  it('renders the adapter reports with status and adapter verbatim', async () => {
+    resultsState.gpu = [
+      resultFixture(501),
+      resultFixture(502, { status: 'skipped_allowlist', adapter: 'other-host', detail: null }),
+    ];
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('result-row-501')).toBeInTheDocument());
+
+    expect(screen.getByTestId('result-row-501')).toHaveTextContent('ok');
+    expect(screen.getByTestId('result-row-501')).toHaveTextContent('mac-mini-adapter');
+    expect(screen.getByTestId('result-row-502')).toHaveTextContent('skipped (allowlist)');
+    expect(screen.getByTestId('result-row-502')).toHaveTextContent('other-host');
+  });
+
+  it('hides every editor from a non-admin but keeps the read-only schedule and results', async () => {
+    authState.role = 'USER';
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('transitions-gpu')).toBeInTheDocument());
+
+    expect(screen.queryByTestId('window-editor-gpu')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('override-editor-gpu')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('actions-save-gpu')).not.toBeInTheDocument();
+    // Reads are open to every signed-in caller — hiding them would be a lie too.
+    expect(screen.getByTestId('result-row-500')).toBeInTheDocument();
+  });
+
+  it('a failing schedule read degrades its own panel, never the capacity ledger', async () => {
+    scheduleFailures['empty-quota'] = true;
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('schedule-error-empty-quota')).toBeInTheDocument());
+
+    // The capacity half of the SAME card still renders — the two queries are separate.
+    expect(screen.getByTestId('resource-bar-empty-quota')).toBeInTheDocument();
+    // And the other resource's schedule is untouched.
+    expect(screen.getByTestId('transitions-gpu')).toBeInTheDocument();
   });
 });

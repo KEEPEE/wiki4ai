@@ -10,6 +10,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import com.wiki4ai.util.Times;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+
 
 /**
  * Response of {@code GET /api/v1/metrics/actors} (WIKI4AI-147).
@@ -103,4 +107,27 @@ public class ActorMetricsResponseDTO {
         /** How many distinct actors appear in the window at all. */
         private long actorCount;
     }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code from}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getFromUtc() {
+        return Times.utc(this.from);
+    }
+
+    /**
+     * WIKI4AI-221: ten istý okamih ako {@code to}, ale s explicitnou zónou —
+     * ISO 8601 s {@code Z}. Pribúda **vedľa** naivného poľa, nie namiesto neho:
+     * na tomto API beží koordinácia agentov a D-85 zakazuje meniť existujúce
+     * pole. Naivné pole preto ostáva a toto je odpoveď na otázku „v akej zóne?".
+     */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getToUtc() {
+        return Times.utc(this.to);
+    }
+
 }

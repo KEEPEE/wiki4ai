@@ -87,10 +87,10 @@
 /* ── Danger Zone — glassmorphism s neon red border ─────────────── */
 
 .danger-zone {
-  background: rgba(220, 38, 38, 0.05); /* danger zone bg per story */
+  background: color-mix(in srgb, var(--error) 5%, transparent); /* danger zone bg per story */
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(220, 38, 38, 0.3); /* neon red border per story */
+  border: 1px solid var(--color-error-border); /* neon red border per story */
   /* WIKI4AI-89 (V-D7): no radius override — inherits the 24 px of
      .settings-section so the danger card matches every other card. */
 }

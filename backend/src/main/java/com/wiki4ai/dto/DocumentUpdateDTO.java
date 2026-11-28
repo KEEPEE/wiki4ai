@@ -57,4 +57,13 @@ public class DocumentUpdateDTO {
             + "When provided and different from the current value, the document's visibility is "
             + "changed. Omit to keep the current visibility (backward compatible).")
     private String visibility;
+
+    /**
+     * WIKI4AI-234: the caller's mark that a format finding of the secret guard is a
+     * false alarm. Null/absent = not marked. It never overrides a vault-value match.
+     * Additive field — clients that never send it keep working (D-85).
+     */
+    @Schema(description = "Označenie falošného poplachu detektora tajomstiev (WIKI4AI-234). "
+            + "Vynechaj, ak to nepotrebuješ; nenahrádza zamietnutie hodnoty z vaultu.")
+    private Boolean allowSecretFindings;
 }

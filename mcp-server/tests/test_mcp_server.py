@@ -246,16 +246,18 @@ class TestSearchDocumentsResponseFormat:
 
     @patch("mcp_server.urlopen")
     def test_returns_list_of_dicts(self, mock_urlopen, mock_search_response):
-        """search_documents returns a list of document dicts."""
+        """search_documents returns {"items": [...]} of document dicts (WIKI4AI-265)."""
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps(mock_search_response).encode("utf-8")
         mock_urlopen.return_value.__enter__.return_value = mock_resp
 
         result = search_documents("my-project", "python")
 
-        assert isinstance(result, list)
-        assert len(result) == 2
-        assert all(isinstance(doc, dict) for doc in result)
+        assert isinstance(result, dict)
+        items = result["items"]
+        assert isinstance(items, list)
+        assert len(items) == 2
+        assert all(isinstance(doc, dict) for doc in items)
 
     @patch("mcp_server.urlopen")
     def test_returns_document_fields(self, mock_urlopen, mock_search_response):
@@ -266,7 +268,7 @@ class TestSearchDocumentsResponseFormat:
 
         result = search_documents("my-project", "python")
 
-        doc = result[0]
+        doc = result["items"][0]
         assert "id" in doc
         assert "title" in doc
         assert "slug" in doc
@@ -276,15 +278,15 @@ class TestSearchDocumentsResponseFormat:
 
     @patch("mcp_server.urlopen")
     def test_returns_empty_list_for_no_results(self, mock_urlopen, mock_empty_search_response):
-        """search_documents returns empty list when no documents match."""
+        """search_documents returns an empty items list when no documents match."""
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps(mock_empty_search_response).encode("utf-8")
         mock_urlopen.return_value.__enter__.return_value = mock_resp
 
         result = search_documents("my-project", "nonexistent")
 
-        assert isinstance(result, list)
-        assert len(result) == 0
+        assert isinstance(result, dict)
+        assert result["items"] == []
 
 
 # ─── Tests: get_backlinks API call ──────────────────────────────────────
@@ -328,16 +330,18 @@ class TestGetBacklinksResponseFormat:
 
     @patch("mcp_server.urlopen")
     def test_returns_list_of_dicts(self, mock_urlopen, mock_backlinks_response):
-        """get_backlinks returns a list of document dicts."""
+        """get_backlinks returns {"items": [...]} of document dicts (WIKI4AI-265)."""
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps(mock_backlinks_response).encode("utf-8")
         mock_urlopen.return_value.__enter__.return_value = mock_resp
 
         result = get_backlinks("my-project", "getting-started-python")
 
-        assert isinstance(result, list)
-        assert len(result) == 1
-        assert all(isinstance(doc, dict) for doc in result)
+        assert isinstance(result, dict)
+        items = result["items"]
+        assert isinstance(items, list)
+        assert len(items) == 1
+        assert all(isinstance(doc, dict) for doc in items)
 
     @patch("mcp_server.urlopen")
     def test_returns_document_fields(self, mock_urlopen, mock_backlinks_response):
@@ -348,7 +352,7 @@ class TestGetBacklinksResponseFormat:
 
         result = get_backlinks("my-project", "getting-started-python")
 
-        doc = result[0]
+        doc = result["items"][0]
         assert "id" in doc
         assert "title" in doc
         assert "slug" in doc
@@ -357,15 +361,15 @@ class TestGetBacklinksResponseFormat:
 
     @patch("mcp_server.urlopen")
     def test_returns_empty_list_for_no_backlinks(self, mock_urlopen, mock_empty_backlinks_response):
-        """get_backlinks returns empty list when no documents link to the target."""
+        """get_backlinks returns an empty items list when no documents link to the target."""
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps(mock_empty_backlinks_response).encode("utf-8")
         mock_urlopen.return_value.__enter__.return_value = mock_resp
 
         result = get_backlinks("my-project", "orphan-document")
 
-        assert isinstance(result, list)
-        assert len(result) == 0
+        assert isinstance(result, dict)
+        assert result["items"] == []
 
 
 # ─── Tests: batch_create_documents API calls ──────────────────────────────
@@ -444,7 +448,7 @@ class TestBatchCreateDocumentsResponseFormat:
 
     @patch("mcp_server.urlopen")
     def test_returns_list_of_dicts(self, mock_urlopen, mock_batch_input_documents, mock_batch_create_responses):
-        """batch_create_documents returns a list of created document dicts."""
+        """batch_create_documents returns {"items": [...]} of created document dicts (WIKI4AI-265)."""
         mock_resp = MagicMock()
         for resp_data in mock_batch_create_responses:
             mock_resp.read.return_value = json.dumps(resp_data).encode("utf-8")
@@ -452,9 +456,11 @@ class TestBatchCreateDocumentsResponseFormat:
 
         result = batch_create_documents("my-project", mock_batch_input_documents)
 
-        assert isinstance(result, list)
-        assert len(result) == 3
-        assert all(isinstance(doc, dict) for doc in result)
+        assert isinstance(result, dict)
+        items = result["items"]
+        assert isinstance(items, list)
+        assert len(items) == 3
+        assert all(isinstance(doc, dict) for doc in items)
 
     @patch("mcp_server.urlopen")
     def test_returns_correct_number_of_results(self, mock_urlopen, mock_batch_create_responses):
@@ -468,7 +474,7 @@ class TestBatchCreateDocumentsResponseFormat:
         docs = [{"title": f"Doc {i}"} for i in range(5)]
         result = batch_create_documents("my-project", docs)
 
-        assert len(result) == 5
+        assert len(result["items"]) == 5
 
     @patch("mcp_server.urlopen")
     def test_returns_document_fields(self, mock_urlopen, mock_batch_input_documents, mock_batch_create_responses):
@@ -480,7 +486,7 @@ class TestBatchCreateDocumentsResponseFormat:
 
         result = batch_create_documents("my-project", mock_batch_input_documents)
 
-        doc = result[0]
+        doc = result["items"][0]
         assert "id" in doc
         assert "title" in doc
         assert "slug" in doc
@@ -490,11 +496,11 @@ class TestBatchCreateDocumentsResponseFormat:
 
     @patch("mcp_server.urlopen")
     def test_returns_empty_list_for_empty_input(self, mock_urlopen):
-        """batch_create_documents returns empty list when input is empty."""
+        """batch_create_documents returns an empty items list when input is empty."""
         result = batch_create_documents("my-project", [])
 
-        assert isinstance(result, list)
-        assert len(result) == 0
+        assert isinstance(result, dict)
+        assert result["items"] == []
 
 
 # ─── Tests: import_document API call ──────────────────────────────────────
@@ -892,14 +898,16 @@ class TestListDocumentsPaginatedResponse:
 
         result = list_documents("my-project")
 
-        assert isinstance(result, list)
-        assert len(result) == 2
-        assert result[0]["title"] == "Doc One"
-        assert result[1]["title"] == "Doc Two"
+        assert isinstance(result, dict)
+        items = result["items"]
+        assert isinstance(items, list)
+        assert len(items) == 2
+        assert items[0]["title"] == "Doc One"
+        assert items[1]["title"] == "Doc Two"
 
     @patch("mcp_server.urlopen")
     def test_returns_empty_list_for_empty_page(self, mock_urlopen):
-        """list_documents returns empty list when backend page has no content."""
+        """list_documents returns an empty items list when backend page has no content."""
         from mcp_server import list_documents
 
         page_response = {
@@ -916,8 +924,8 @@ class TestListDocumentsPaginatedResponse:
 
         result = list_documents("empty-project")
 
-        assert isinstance(result, list)
-        assert len(result) == 0
+        assert isinstance(result, dict)
+        assert result["items"] == []
 
     @patch("mcp_server.urlopen")
     def test_passes_page_and_size_params(self, mock_urlopen):
@@ -1002,8 +1010,8 @@ class TestListDocumentsStripsContentField:
 
         result = list_documents("my-project")
 
-        assert len(result) == 1
-        doc = result[0]
+        assert len(result["items"]) == 1
+        doc = result["items"][0]
         # Verify metadata fields are present
         assert doc["id"] == 1
         assert doc["title"] == "Doc One"
@@ -1032,8 +1040,8 @@ class TestListDocumentsStripsContentField:
 
         result = list_documents("my-project")
 
-        assert len(result) == 3
-        for doc in result:
+        assert len(result["items"]) == 3
+        for doc in result["items"]:
             assert "content" not in doc, f"Document {doc['title']} still has content field"
             assert "id" in doc
             assert "title" in doc
@@ -1047,15 +1055,28 @@ class TestExistingToolsSmokeTest:
 
     @patch("mcp_server.urlopen")
     def test_list_projects_still_works(self, mock_urlopen):
-        """list_projects tool still functions correctly."""
+        """list_projects tool still functions correctly.
+
+        WIKI4AI-259 changed the answer from the bare REST array to a paged
+        envelope: 86 projects arrived as 64 092 characters, more context than a
+        manager session has. The smoke test keeps its meaning — the tool answers
+        and carries the addressing fields — and now also pins the envelope,
+        because silently returning a bare list again would break every caller
+        that reads ["items"].
+        """
         from mcp_server import list_projects
 
         mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps([{"id": 1, "name": "Test"}]).encode("utf-8")
+        mock_resp.read.return_value = json.dumps(
+            [{"id": 1, "name": "Test", "slug": "test", "description": "x" * 400}]
+        ).encode("utf-8")
         mock_urlopen.return_value.__enter__.return_value = mock_resp
 
         result = list_projects()
-        assert isinstance(result, list)
+        assert isinstance(result, dict), "the paged answer is an envelope (WIKI4AI-259)"
+        assert result["total"] == 1 and result["returned"] == 1
+        assert result["fields"] == "compact"
+        assert result["items"] == [{"id": 1, "name": "Test", "slug": "test", "parentSlug": None}]
 
     @patch("mcp_server.urlopen")
     def test_list_documents_still_works(self, mock_urlopen):
@@ -1076,9 +1097,9 @@ class TestExistingToolsSmokeTest:
         mock_urlopen.return_value.__enter__.return_value = mock_resp
 
         result = list_documents("test-project")
-        assert isinstance(result, list)
-        assert len(result) == 1
-        assert result[0]["title"] == "Test Doc"
+        assert isinstance(result, dict)
+        assert len(result["items"]) == 1
+        assert result["items"][0]["title"] == "Test Doc"
 
     @patch("mcp_server.urlopen")
     def test_health_check_still_works(self, mock_urlopen):
@@ -1102,7 +1123,8 @@ class TestExistingToolsSmokeTest:
         mock_urlopen.return_value.__enter__.return_value = mock_resp
 
         result = gb_func("test-project", "some-doc")
-        assert isinstance(result, list)
+        assert isinstance(result, dict)
+        assert isinstance(result["items"], list)
 
 
 # ─── Tests: JWT Token Authentication ──────────────────────────────────────
@@ -1155,7 +1177,7 @@ class TestJWTTokenAuthentication:
         from mcp_server import get_project, set_jwt_token
 
         # Set a realistic JWT token
-        set_jwt_token("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJrZWVwZWUiLCJpYXQiOjE3NzkzNTc3NTZ9.test")
+        set_jwt_token("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIiwiaWF0IjoxNzc5MzU3NzU2fQ.test")
 
         mock_resp = MagicMock()
         mock_resp.read.return_value = json.dumps({"id": 1, "name": "Test"}).encode("utf-8")
@@ -1165,7 +1187,7 @@ class TestJWTTokenAuthentication:
 
         call_args = mock_urlopen.call_args
         request = call_args[0][0]
-        assert request.headers["Authorization"] == "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJrZWVwZWUiLCJpYXQiOjE3NzkzNTc3NTZ9.test"
+        assert request.headers["Authorization"] == "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIiwiaWF0IjoxNzc5MzU3NzU2fQ.test"
 
     @patch("mcp_server.urlopen")
     def test_token_does_not_affect_health_check_endpoint(self, mock_urlopen):
@@ -1957,8 +1979,8 @@ class TestSearchDocumentsGlobalAPICall:
         mock_api_request.assert_called_once_with(
             "GET", "/v1/search/documents?keyword=embedding&limit=20"
         )
-        assert len(result) == 1
-        assert result[0]["projectSlug"] == "p"
+        assert len(result["items"]) == 1
+        assert result["items"][0]["projectSlug"] == "p"
 
     @patch("mcp_server._api_request")
     def test_url_encodes_special_characters(self, mock_api_request):

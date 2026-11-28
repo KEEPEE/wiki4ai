@@ -1,6 +1,7 @@
 package com.wiki4ai.controller;
 
 import com.wiki4ai.dto.ProjectActorAssignDTO;
+import com.wiki4ai.dto.ProjectActorUpdateAliasDTO;
 import com.wiki4ai.dto.ProjectActorDTO;
 import com.wiki4ai.dto.ProjectActorUpdateRoleDTO;
 import com.wiki4ai.service.ProjectActorService;
@@ -94,6 +95,29 @@ public class ProjectActorController {
             @Valid @RequestBody ProjectActorUpdateRoleDTO dto) {
         return ResponseEntity.ok(
                 projectActorService.updateRole(projectId, actorId, dto, getCurrentUsername()));
+    }
+
+    @Operation(summary = "Priradenie aliasu role agentovi v projekte", description =
+            "Aditívne meno k existujúcej roli (WIKI4AI-228, D-97): 'observer' | 'reviewer' | " +
+            "'manager' | 'worker' | 'owner' | 'director'. Alias NIE je schopnosť — strop oprávnení " +
+            "určuje pole 'role' a to sa touto cestou nemení. 'director' zároveň prepíše zrkadlo " +
+            "riaditeľa v politike eskalácie toho istého projektu. Telo {\"roleAlias\": null} alias " +
+            "zmaže. Jeden alias má v projekte práve jedného držiteľa — duplicita je 409 a menuje " +
+            "súčasného držiteľa, aby sa dal odstrániť vedome.")
+    @ApiResponse(responseCode = "200", description = "Alias nastavený alebo zmazaný")
+    @ApiResponse(responseCode = "400", description = "Neplatný alias (vrátane slovnej zásoby)")
+    @ApiResponse(responseCode = "403", description = "Volajúci nesmie spravovať actorov projektu")
+    @ApiResponse(responseCode = "404", description = "Projekt alebo priradenie neexistuje")
+    @ApiResponse(responseCode = "409", description = "Alias už drží iný actor v tomto projekte")
+    @PutMapping("/{actorId}/alias")
+    public ResponseEntity<ProjectActorDTO> assignRoleAlias(
+            @Parameter(description = "ID projektu") @PathVariable Long projectId,
+            @Parameter(description = "ID actora") @PathVariable Long actorId,
+            @Parameter(description = "Telo s 'roleAlias'; null alias zmaže")
+            @RequestBody ProjectActorUpdateAliasDTO dto) {
+        ProjectActorDTO result =
+                projectActorService.assignRoleAlias(projectId, actorId, dto, getCurrentUsername());
+        return ResponseEntity.ok(result);
     }
 
     @Operation(summary = "Odobratie actora z projektu", description =
